@@ -14,6 +14,7 @@ extern "C" {
 #include "z64.h"
 #include "FullSyncGohma.h"
 #include "FullSyncDodongo.h"
+#include "FullSyncKeese.h"
 }
 
 void DummyPlayer_Init(Actor* actor, PlayState* play);
@@ -97,6 +98,14 @@ class Anchor : public Network {
     std::queue<FullSyncDodongoHit> fullSyncDodongoHits;
     std::queue<Vec3f> fullSyncDodongoBombs;
     void HandlePacket_FullSyncDodongo(const nlohmann::json& payload, const std::string& kind);
+    struct KeeseReplica {
+        FullSyncKeeseState state{};
+        uint32_t age = 1000;
+        std::queue<u32> hits;
+        bool contact = false;
+    };
+    std::map<u32, KeeseReplica> fullSyncKeese;
+    void HandlePacket_FullSyncKeese(const nlohmann::json& payload, const std::string& kind);
     void ResetFullSyncCombat();
     void HandlePacket_FullSyncLarva(const nlohmann::json& payload, bool hit);
     void ResetFullSync();
@@ -145,6 +154,12 @@ class Anchor : public Network {
     uint64_t fullSyncSceneEpoch = 0;
     int FullSyncRole(PlayState* play);
     Actor* FullSyncTarget(PlayState* play, Actor* source);
+    void PublishKeese(PlayState* play, u32 id, const FullSyncKeeseState& state);
+    bool ReadKeese(PlayState* play, u32 id, FullSyncKeeseState& state);
+    void SendKeeseHit(PlayState* play, u32 id, u32 flags);
+    bool PopKeeseHit(PlayState* play, u32 id, u32& flags);
+    void SendKeeseContact(PlayState* play, u32 id);
+    bool PopKeeseContact(PlayState* play, u32 id);
     void PublishGohma(PlayState* play, const FullSyncGohmaState& state);
     bool ReadGohma(PlayState* play, FullSyncGohmaState& state);
     void SendGohmaHit(PlayState* play, u32 flags);

@@ -1,6 +1,7 @@
 #include "Anchor.h"
 #include <cmath>
 #include <type_traits>
+#include "soh/ObjectExtension/ActorListIndex.h"
 
 extern "C" {
 #include "functions.h"
@@ -24,6 +25,7 @@ void Anchor::ResetFullSync() {
 }
 
 void Anchor::ResetFullSyncCombat() {
+    fullSyncKeese.clear();
     fullSyncDodongoAge = 1000;
     fullSyncDodongoHits = {};
     fullSyncDodongoBombs = {};
@@ -51,10 +53,19 @@ void Anchor::PollFullSyncAuthority() {
     if (fullSyncGohmaAge < 1000) ++fullSyncGohmaAge;
     if (fullSyncDodongoAge < 1000) ++fullSyncDodongoAge;
     for (auto& age : fullSyncLarvaAges) if (age < 1000) ++age;
+    for (auto& [id, entry] : fullSyncKeese) {
+        if (entry.age < 1000) ++entry.age;
+    }
     if (++fullSyncPollFrames < 20) return;
     fullSyncPollFrames = 0;
     SendPacket_UpdateClientState();
     SendJsonToRemote({ { "type", "FULLSYNC_REQUEST_SCENE_AUTHORITY" }, { "quiet", true } });
+    // Repeat terminal states for peers who loaded the room after an enemy died.
+    if (FullSyncRole(gPlayState) == FULLSYNC_OWNER) {
+        for (auto& [id, entry] : fullSyncKeese) {
+            if (entry.state.phase == 11) PublishKeese(gPlayState, id, entry.state);
+        }
+    }
 }
 
 void Anchor::HandlePacket_FullSyncAuthority(const nlohmann::json& payload) {
@@ -631,4 +642,179 @@ extern "C" void FullSyncDodongo_SendBomb(PlayState* play, const Vec3f* position)
 }
 extern "C" int FullSyncDodongo_PopBomb(PlayState* play, Vec3f* position) {
     return Anchor::Instance && position && Anchor::Instance->PopDodongoBomb(play, *position);
+}
+
+extern "C" u32 FullSyncMapActor_Id(PlayState* play, Actor* actor) {
+    if (!play || !actor || actor->room < 0 || actor->room != play->roomCtx.curRoom.num) return 0;
+    const s16 index = GetActorListIndex(actor);
+    if (index < 0 || gSaveContext.sceneLayer < 0 || gSaveContext.sceneLayer > 255) return 0;
+    return 1 + (static_cast<u32>(gSaveContext.sceneLayer) << 16) + static_cast<u16>(index);
+}
+
+extern "C" int FullSyncKeese_Role(PlayState* play, Actor* actor) {
+    return Anchor::Instance && FullSyncMapActor_Id(play, actor) &&
+           !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)
+        ? Anchor::Instance->FullSyncRole(play) : FULLSYNC_LOCAL;
+}
+
+extern "C" Actor* FullSyncKeese_Target(PlayState* play, Actor* actor) {
+    return FullSyncKeese_Role(play, actor) == FULLSYNC_OWNER
+        ? Anchor::Instance->FullSyncTarget(play, actor) : &GET_PLAYER(play)->actor;
+}
+
+void Anchor::PublishKeese(PlayState* play, u32 id, const FullSyncKeeseState& s) {
+    if (FullSyncRole(play) != FULLSYNC_OWNER || !id) return;
+    if (s.phase == 11 && (fullSyncKeese.contains(id) || fullSyncKeese.size() < 512)) {
+        auto& entry = fullSyncKeese[id];
+        entry.state = s;
+        entry.age = 0;
+        entry.hits = {};
+        entry.contact = false;
+    }
+    auto packet = MakeFullSyncPacket("FULLSYNC_KEESE_STATE");
+    packet["actor"] = id;
+    packet["state"] = {
+        { "phase", s.phase },
+        { "health", s.health },
+        { "params", s.params },
+        { "auraType", s.auraType },
+        { "onFire", s.onFire },
+        { "timer", s.timer },
+        { "targetPitch", s.targetPitch },
+        { "colorFilterParams", s.colorFilterParams },
+        { "colorFilterTimer", s.colorFilterTimer },
+        { "naviEnemyId", s.naviEnemyId },
+        { "touchEffect", s.touchEffect },
+        { "attention", s.attention },
+        { "worldRot", s.worldRot },
+        { "shapeRot", s.shapeRot },
+        { "joints", s.joints },
+        { "position", s.position },
+        { "scale", s.scale },
+        { "speedXZ", s.speedXZ },
+        { "velocityY", s.velocityY },
+        { "gravity", s.gravity },
+        { "maxAltitude", s.maxAltitude },
+        { "animationFrame", s.animationFrame },
+        { "animationSpeed", s.animationSpeed },
+    };
+    SendJsonToRemote(packet);
+}
+
+void Anchor::HandlePacket_FullSyncKeese(const nlohmann::json& payload, const std::string& kind) {
+    if (!FullSyncScopeMatches(payload)) return;
+    u32 id = 0;
+    if (!ReadFullSyncNumber(payload.at("actor"), id, 1, 16777216)) return;
+    const auto sender = payload.at("clientId").get<uint64_t>();
+    if (!fullSyncKeese.contains(id) && fullSyncKeese.size() >= 512) return;
+    if (kind == "FULLSYNC_KEESE_HIT" || kind == "FULLSYNC_KEESE_CONTACT") {
+        if (FullSyncRole(gPlayState) != FULLSYNC_OWNER || sender == ownClientId) return;
+        auto& entry = fullSyncKeese[id];
+        if (entry.state.phase == 11) return;
+        if (kind == "FULLSYNC_KEESE_CONTACT") {
+            entry.contact = true;
+            return;
+        }
+        u32 flags = 0;
+        if (entry.hits.size() < 2 && ReadFullSyncNumber(payload.at("flags"), flags, 1, 4294967295.0)) {
+            entry.hits.push(flags);
+        }
+        return;
+    }
+    if (FullSyncRole(gPlayState) != FULLSYNC_REPLICA || sender != fullSyncSceneOwner) return;
+    FullSyncKeeseState s{};
+    const auto& state = payload.at("state");
+    if (!ReadFullSyncNumber(state.at("phase"), s.phase, 1, 11)) return;
+    if (!ReadFullSyncNumber(state.at("health"), s.health, 0, 127)) return;
+    if (!ReadFullSyncNumber(state.at("params"), s.params, 0, 4)) return;
+    if (!ReadFullSyncNumber(state.at("auraType"), s.auraType, 0, 2)) return;
+    if (!ReadFullSyncNumber(state.at("onFire"), s.onFire, 0, 1)) return;
+    if (!ReadFullSyncNumber(state.at("timer"), s.timer, 0, 1000)) return;
+    if (!ReadFullSyncNumber(state.at("targetPitch"), s.targetPitch, -32768, 32767)) return;
+    if (!ReadFullSyncNumber(state.at("colorFilterParams"), s.colorFilterParams, 0, 65535)) return;
+    if (!ReadFullSyncNumber(state.at("colorFilterTimer"), s.colorFilterTimer, 0, 255)) return;
+    if (!ReadFullSyncNumber(state.at("naviEnemyId"), s.naviEnemyId, 0, 255)) return;
+    if (!ReadFullSyncNumber(state.at("touchEffect"), s.touchEffect, 0, 2)) return;
+    if (!ReadFullSyncNumber(state.at("attention"), s.attention, 0, 1)) return;
+    if (!ReadFullSyncArray(state.at("worldRot"), s.worldRot, -32768, 32767)) return;
+    if (!ReadFullSyncArray(state.at("shapeRot"), s.shapeRot, -32768, 32767)) return;
+    if (!ReadFullSyncArray(state.at("joints"), s.joints, -32768, 32767)) return;
+    if (!ReadFullSyncArray(state.at("position"), s.position, -100000, 100000)) return;
+    if (!ReadFullSyncArray(state.at("scale"), s.scale, 0, 1)) return;
+    if (!ReadFullSyncNumber(state.at("speedXZ"), s.speedXZ, -1000, 1000)) return;
+    if (!ReadFullSyncNumber(state.at("velocityY"), s.velocityY, -1000, 1000)) return;
+    if (!ReadFullSyncNumber(state.at("gravity"), s.gravity, -100, 100)) return;
+    if (!ReadFullSyncNumber(state.at("maxAltitude"), s.maxAltitude, -100000, 100000)) return;
+    if (!ReadFullSyncNumber(state.at("animationFrame"), s.animationFrame, 0, 2000)) return;
+    if (!ReadFullSyncNumber(state.at("animationSpeed"), s.animationSpeed, -20, 20)) return;
+    auto& entry = fullSyncKeese[id];
+    if (entry.state.phase == 11 && s.phase != 11) return;
+    entry.state = s;
+    entry.age = 0;
+}
+
+bool Anchor::ReadKeese(PlayState* play, u32 id, FullSyncKeeseState& state) {
+    if (FullSyncRole(play) != FULLSYNC_REPLICA || !fullSyncKeese.contains(id)) return false;
+    const auto& entry = fullSyncKeese.at(id);
+    if (entry.age > 40 && entry.state.phase != 11) return false;
+    state = entry.state;
+    return true;
+}
+
+void Anchor::SendKeeseHit(PlayState* play, u32 id, u32 flags) {
+    if (FullSyncRole(play) != FULLSYNC_REPLICA || !id || !flags) return;
+    auto packet = MakeFullSyncPacket("FULLSYNC_KEESE_HIT");
+    packet["actor"] = id;
+    packet["flags"] = flags;
+    packet["damage"] = 0;
+    SendJsonToRemote(packet);
+}
+
+bool Anchor::PopKeeseHit(PlayState* play, u32 id, u32& flags) {
+    if (FullSyncRole(play) != FULLSYNC_OWNER || !fullSyncKeese.contains(id)) return false;
+    auto& hits = fullSyncKeese.at(id).hits;
+    if (hits.empty()) return false;
+    flags = hits.front();
+    hits.pop();
+    return true;
+}
+
+void Anchor::SendKeeseContact(PlayState* play, u32 id) {
+    if (FullSyncRole(play) != FULLSYNC_REPLICA || !id) return;
+    auto packet = MakeFullSyncPacket("FULLSYNC_KEESE_CONTACT");
+    packet["actor"] = id;
+    SendJsonToRemote(packet);
+}
+
+bool Anchor::PopKeeseContact(PlayState* play, u32 id) {
+    if (FullSyncRole(play) != FULLSYNC_OWNER || !fullSyncKeese.contains(id)) return false;
+    auto& entry = fullSyncKeese.at(id);
+    bool contact = entry.contact;
+    entry.contact = false;
+    return contact;
+}
+
+extern "C" void FullSyncKeese_Publish(PlayState* play, Actor* actor, const FullSyncKeeseState* s) {
+    if (s && FullSyncKeese_Role(play, actor) == FULLSYNC_OWNER)
+        Anchor::Instance->PublishKeese(play, FullSyncMapActor_Id(play, actor), *s);
+}
+extern "C" int FullSyncKeese_Read(PlayState* play, Actor* actor, FullSyncKeeseState* s) {
+    return s && FullSyncKeese_Role(play, actor) == FULLSYNC_REPLICA &&
+           Anchor::Instance->ReadKeese(play, FullSyncMapActor_Id(play, actor), *s);
+}
+extern "C" void FullSyncKeese_SendHit(PlayState* play, Actor* actor, u32 flags) {
+    if (FullSyncKeese_Role(play, actor) == FULLSYNC_REPLICA)
+        Anchor::Instance->SendKeeseHit(play, FullSyncMapActor_Id(play, actor), flags);
+}
+extern "C" int FullSyncKeese_PopHit(PlayState* play, Actor* actor, u32* flags) {
+    return flags && FullSyncKeese_Role(play, actor) == FULLSYNC_OWNER &&
+           Anchor::Instance->PopKeeseHit(play, FullSyncMapActor_Id(play, actor), *flags);
+}
+extern "C" void FullSyncKeese_SendContact(PlayState* play, Actor* actor) {
+    if (FullSyncKeese_Role(play, actor) == FULLSYNC_REPLICA)
+        Anchor::Instance->SendKeeseContact(play, FullSyncMapActor_Id(play, actor));
+}
+extern "C" int FullSyncKeese_PopContact(PlayState* play, Actor* actor) {
+    return FullSyncKeese_Role(play, actor) == FULLSYNC_OWNER &&
+           Anchor::Instance->PopKeeseContact(play, FullSyncMapActor_Id(play, actor));
 }

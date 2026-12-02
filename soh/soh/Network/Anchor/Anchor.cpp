@@ -137,6 +137,9 @@ void Anchor::ProcessIncomingPacketQueue() {
             else if (packetType == "FULLSYNC_DODONGO_STATE" || packetType == "FULLSYNC_DODONGO_HIT" ||
                      packetType == "FULLSYNC_DODONGO_BOMB")
                 HandlePacket_FullSyncDodongo(payload, packetType);
+            else if (packetType == "FULLSYNC_KEESE_STATE" || packetType == "FULLSYNC_KEESE_HIT" ||
+                     packetType == "FULLSYNC_KEESE_CONTACT")
+                HandlePacket_FullSyncKeese(payload, packetType);
             else if (packetType == ALL_CLIENT_STATE)
                 HandlePacket_AllClientState(payload);
             else if (packetType == DAMAGE_PLAYER)
