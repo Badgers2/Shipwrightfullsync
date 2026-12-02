@@ -135,6 +135,7 @@ void Anchor::HandlePacket_UpdateTeamState(nlohmann::json payload) {
         SaveContext loadedData = payload["state"].get<SaveContext>();
 
         gSaveContext.healthCapacity = loadedData.healthCapacity;
+        gSaveContext.health = MIN(gSaveContext.health, gSaveContext.healthCapacity);
         gSaveContext.magicLevel = loadedData.magicLevel;
         gSaveContext.magicCapacity = loadedData.magicCapacity;
         gSaveContext.magic = static_cast<s8>(loadedData.magicCapacity);
@@ -222,9 +223,10 @@ void Anchor::HandlePacket_UpdateTeamState(nlohmann::json payload) {
             }
         }
 
-        // Restore ammo if it's non-zero, unless it's beans
+        // FullSync: combat ammunition is local, including an empty quiver or bag.
+        // Pickup grants still go through GIVE_ITEM; bean progression remains shared.
         for (int i = 0; i < ARRAY_COUNT(gSaveContext.inventory.ammo); i++) {
-            if (gSaveContext.inventory.ammo[i] != 0 && i != SLOT(ITEM_BEAN) && i != SLOT(ITEM_BEAN + 1)) {
+            if (i != SLOT(ITEM_BEAN) && i != SLOT(ITEM_BEAN + 1)) {
                 loadedData.inventory.ammo[i] = gSaveContext.inventory.ammo[i];
             }
         }

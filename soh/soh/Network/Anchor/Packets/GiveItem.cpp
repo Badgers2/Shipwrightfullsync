@@ -59,6 +59,13 @@ void Anchor::HandlePacket_GiveItem(nlohmann::json payload) {
         getItemEntry = Rando::StaticData::RetrieveItem(static_cast<RandomizerGet>(getItemId)).GetGIEntry_Copy();
     }
 
+    // FullSync shares health upgrades, not healing, damage or recovery hearts.
+    if (getItemEntry.modIndex == MOD_NONE && getItemEntry.itemId == ITEM_HEART) {
+        return;
+    }
+    const auto localHealth = gSaveContext.health;
+    const auto localHealthAccumulator = gSaveContext.healthAccumulator;
+
     if (getItemEntry.modIndex == MOD_NONE) {
         if (getItemEntry.getItemId == GI_SWORD_BGS) {
             gSaveContext.bgsFlag = true;
@@ -73,19 +80,17 @@ void Anchor::HandlePacket_GiveItem(nlohmann::json payload) {
         }
     }
 
-    // Full heal if getting a heart container or piece
-    if (getItemEntry.gid == GID_HEART_CONTAINER || getItemEntry.gid == GID_HEART_PIECE) {
-        gSaveContext.healthAccumulator = 0x140;
-    }
-
     // Handle if the player gets a 4th heart piece (usually handled in z_message)
     s32 heartPieces = (s32)(gSaveContext.inventory.questItems & 0xF0000000) >> (QUEST_HEART_PIECE + 4);
     if (heartPieces >= 4) {
         gSaveContext.inventory.questItems &= ~0xF0000000;
         gSaveContext.inventory.questItems += (heartPieces % 4) << (QUEST_HEART_PIECE + 4);
         gSaveContext.healthCapacity += 0x10 * (heartPieces / 4);
-        gSaveContext.health += 0x10 * (heartPieces / 4);
     }
+
+    // Item_Give and Randomizer_Item_Give can heal as a side effect of progression.
+    gSaveContext.health = MIN(localHealth, gSaveContext.healthCapacity);
+    gSaveContext.healthAccumulator = localHealthAccumulator;
 
     if (getItemEntry.getItemCategory != ITEM_CATEGORY_JUNK) {
         if (getItemEntry.modIndex == MOD_NONE) {
