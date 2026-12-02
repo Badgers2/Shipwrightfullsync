@@ -1,4 +1,5 @@
 #include "z_en_crow.h"
+#include "soh/Network/Anchor/FullSyncEnemy.h"
 #include "objects/object_crow/object_crow.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 #include <libultraship/bridge/consolevariablebridge.h>
@@ -410,7 +411,8 @@ void EnCrow_Respawn(EnCrow* this, PlayState* play) {
         }
         if (Math_StepToF(&this->actor.scale.x, target, target * 0.1f)) {
             this->actor.flags |= ACTOR_FLAG_ATTENTION_ENABLED;
-            this->actor.flags &= ~ACTOR_FLAG_UPDATE_CULLING_DISABLED;
+            if (FullSyncEnemy_Role(play, &this->actor) == FULLSYNC_LOCAL)
+                this->actor.flags &= ~ACTOR_FLAG_UPDATE_CULLING_DISABLED;
             this->actor.colChkInfo.health = 1;
             EnCrow_SetupFlyIdle(this);
         }
@@ -435,14 +437,86 @@ void EnCrow_UpdateDamage(EnCrow* this, PlayState* play) {
     }
 }
 
+static EnCrowActionFunc sEnCrowSyncActions[] = {
+    EnCrow_FlyIdle, EnCrow_Respawn, EnCrow_DiveAttack, EnCrow_Die, EnCrow_TurnAway, EnCrow_Damaged
+};
+
+static void EnCrow_FullSyncPublish(EnCrow* this, PlayState* play, int removed) {
+    FullSyncEnemyState state = { 0 };
+    if (!FullSyncEnemy_Capture(play, &this->actor, &this->skelAnime, &this->collider, &state)) return;
+    state.phase = FULLSYNC_ENEMY_REMOVED;
+    if (!removed) {
+        state.phase = 0;
+        for (int i = 0; i < ARRAY_COUNT(sEnCrowSyncActions); ++i) {
+            if (this->actionFunc == sEnCrowSyncActions[i]) {
+                state.phase = i + 1;
+                break;
+            }
+        }
+        if (!state.phase || this->skelAnime.animation != &gGuayFlyAnim) return;
+    } else {
+        state.health = 0;
+        state.at = state.ac = state.oc = 0;
+    }
+    state.custom[0] = this->timer;
+    state.custom[1] = this->aimRotX;
+    state.custom[2] = this->aimRotY;
+    state.custom[3] = sDeathCount;
+    state.custom[4] = this->actor.draw != NULL;
+    state.customFloat[0] = this->actor.targetArrowOffset;
+    FullSyncEnemy_Publish(play, &this->actor, &state);
+}
+
+static void EnCrow_FullSyncReplica(EnCrow* this, PlayState* play) {
+    FullSyncEnemyState state;
+    FullSyncEnemy_ForwardCollisions(play, &this->actor, &this->collider);
+    if (!FullSyncEnemy_Read(play, &this->actor, &state)) return;
+    if (state.phase == FULLSYNC_ENEMY_REMOVED) {
+        Actor_Kill(&this->actor);
+        return;
+    }
+    if (state.phase < 1 || state.phase > ARRAY_COUNT(sEnCrowSyncActions) || state.animation != 0) return;
+    if (!FullSyncEnemy_Apply(play, &this->actor, &this->skelAnime, &this->collider, &state, &gGuayFlyAnim)) return;
+    this->actionFunc = sEnCrowSyncActions[state.phase - 1];
+    this->timer = state.custom[0];
+    this->aimRotX = state.custom[1];
+    this->aimRotY = state.custom[2];
+    sDeathCount = state.custom[3];
+    this->actor.draw = state.custom[4] ? EnCrow_Draw : NULL;
+    this->actor.targetArrowOffset = state.customFloat[0];
+    FullSyncEnemy_RegisterColliders(play, &this->collider, &state);
+}
+
 void EnCrow_Update(Actor* thisx, PlayState* play) {
     EnCrow* this = (EnCrow*)thisx;
     f32 pad;
     f32 height;
     f32 scale;
 
+    int role = FullSyncEnemy_Role(play, thisx);
+    if (role == FULLSYNC_REPLICA) {
+        EnCrow_FullSyncReplica(this, play);
+        return;
+    }
+    ColliderInfo synthetic = { 0 };
+    int injected = false;
+    if (role == FULLSYNC_OWNER) {
+        FullSyncEnemy_UpdateTarget(play, thisx);
+        int contact = FullSyncEnemy_PopContact(play, thisx);
+        if (contact && this->actionFunc == EnCrow_DiveAttack && !(this->collider.base.atFlags & AT_HIT)) {
+            this->collider.base.atFlags |= AT_HIT;
+            if (contact == 2) this->collider.base.atFlags |= AT_BOUNCED;
+            this->collider.base.at = NULL;
+        }
+        injected = FullSyncEnemy_InjectHit(play, thisx, &this->collider, &synthetic);
+    }
     EnCrow_UpdateDamage(this, play);
+    if (injected) FullSyncEnemy_ClearInjectedHit(&this->collider, &synthetic);
     this->actionFunc(this, play);
+    if (role == FULLSYNC_OWNER && thisx->update == NULL) {
+        EnCrow_FullSyncPublish(this, play, true);
+        return;
+    }
     scale = this->actor.scale.x * 100.0f;
     this->actor.world.rot.y = this->actor.shape.rot.y;
     this->actor.world.rot.x = -this->actor.shape.rot.x;
@@ -477,6 +551,7 @@ void EnCrow_Update(Actor* thisx, PlayState* play) {
     }
 
     Actor_SetFocus(&this->actor, height);
+    if (role == FULLSYNC_OWNER && (play->gameplayFrames & 1) == 0) EnCrow_FullSyncPublish(this, play, false);
 
     if (this->actor.colChkInfo.health != 0 && Animation_OnFrame(&this->skelAnime, 3.0f)) {
         Audio_PlayActorSound2(&this->actor, NA_SE_EN_KAICHO_FLUTTER);

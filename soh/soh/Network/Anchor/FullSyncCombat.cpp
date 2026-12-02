@@ -826,7 +826,7 @@ extern "C" int FullSyncKeese_PopContact(PlayState* play, Actor* actor) {
 }
 
 static bool FullSyncEnemyType(s16 type) {
-    return type == ACTOR_EN_TITE || type == ACTOR_EN_DEKUBABA;
+    return type == ACTOR_EN_TITE || type == ACTOR_EN_DEKUBABA || type == ACTOR_EN_CROW;
 }
 static uint64_t FullSyncEnemyKey(u32 id, s16 type) {
     return (static_cast<uint64_t>(static_cast<u16>(type)) << 32) | id;
@@ -965,9 +965,13 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
         ((type == ACTOR_EN_TITE && (s.phase > 10 || s.animation > 5 || s.limbCount != 25 || s.elementCount != 1 ||
              s.custom[0] < 0 || s.custom[0] > 12 || s.custom[1] < 0 || s.custom[1] > 2 ||
              s.custom[3] < 0 || s.custom[3] > 255 || s.custom[4] < 0 || s.custom[4] > 15 ||
-             s.custom[5] < 0 || s.custom[5] > 47 || s.custom[6] < 0 || s.custom[6] > 127)) ||
+             s.custom[5] < 0 || s.custom[5] > 48 || s.custom[6] < 0 || s.custom[6] > 127)) ||
          (type == ACTOR_EN_DEKUBABA && (s.phase > 14 || s.animation > 1 || s.limbCount != 8 || s.elementCount != 7 ||
-             s.custom[0] < 0 || s.custom[0] > 1000 || s.customFloat[0] < 0 || s.customFloat[0] > 1000)))) return;
+             s.custom[0] < 0 || s.custom[0] > 1000 || s.customFloat[0] < 0 || s.customFloat[0] > 1000)) ||
+         (type == ACTOR_EN_CROW && (s.phase > 6 || s.animation != 0 || s.limbCount != 9 || s.elementCount != 1 ||
+             s.params < 0 || s.params > 1 || s.custom[0] < 0 || s.custom[0] > 1000 ||
+             s.custom[3] < 0 || s.custom[3] > 10 || s.custom[4] < 0 || s.custom[4] > 1 ||
+             s.customFloat[0] < 0 || s.customFloat[0] > 10000)))) return;
     for (int i = 0; i < s.elementCount; ++i) {
         if (s.spheres[i * 4 + 3] < 0 || s.spheres[i * 4 + 3] > 2000) return;
     }
@@ -1122,7 +1126,7 @@ extern "C" int FullSyncEnemy_Read(PlayState* play, Actor* actor, FullSyncEnemySt
 extern "C" int FullSyncEnemy_Apply(PlayState* play, Actor* actor, SkelAnime* skel,
                                    ColliderJntSph* collider, const FullSyncEnemyState* s,
                                    AnimationHeader* animation) {
-    if (!s || !animation || !skel->jointTable || !collider->elements || s->params != actor->params ||
+    if (!s || !animation || !skel->jointTable || !collider->elements || (actor->id != ACTOR_EN_CROW && s->params != actor->params) ||
         s->limbCount != skel->limbCount || s->elementCount != collider->count) return false;
     if (skel->animation != animation || skel->mode != s->mode ||
         skel->startFrame != s->startFrame || skel->endFrame != s->endFrame) {
@@ -1131,6 +1135,10 @@ extern "C" int FullSyncEnemy_Apply(PlayState* play, Actor* actor, SkelAnime* ske
         Animation_Change(skel, animation, s->playSpeed, s->startFrame, s->endFrame, s->mode, 0.0f);
     }
     if (s->frame < 0 || s->frame > skel->animLength) return false;
+    if (actor->id == ACTOR_EN_CROW) {
+        if (s->params < 0 || s->params > 1) return false;
+        actor->params = s->params;
+    }
     actor->colChkInfo.health = s->health;
     actor->colorFilterTimer = s->colorTimer;
     actor->colorFilterParams = s->colorParams;
