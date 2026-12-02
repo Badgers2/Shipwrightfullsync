@@ -11,9 +11,9 @@
     (ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_HOSTILE | ACTOR_FLAG_UPDATE_CULLING_DISABLED | \
      ACTOR_FLAG_DRAW_CULLING_DISABLED)
 
-static int EnGoma_FullSyncChild(EnGoma* this);
+static int EnGoma_FullSyncChild(EnGoma* this, PlayState* play);
 static Actor* EnGoma_Target(EnGoma* this, PlayState* play) {
-    return EnGoma_FullSyncChild(this) ? FullSyncGohma_Target(play, &this->actor) : &GET_PLAYER(play)->actor;
+    return EnGoma_FullSyncChild(this, play) ? FullSyncGohma_Target(play, &this->actor) : &GET_PLAYER(play)->actor;
 }
 
 void EnGoma_Init(Actor* thisx, PlayState* play);
@@ -430,9 +430,8 @@ void EnGoma_Dead(EnGoma* this, PlayState* play) {
     }
 
     if (this->actionTimer == 0 && Math_SmoothStepToF(&this->actor.scale.y, 0.0f, 0.5f, 0.00225f, 0.00001f) <= 0.001f) {
-        if (this->actor.params < 6) {
+        if (EnGoma_FullSyncChild(this, play)) {
             BossGoma* parent = (BossGoma*)this->actor.parent;
-
             parent->childrenGohmaState[this->actor.params] = -1;
         }
         Audio_PlaySfxGeneral(NA_SE_EN_EXTINCT, &this->actor.projectedPos, 4, &gSfxDefaultFreqAndVolScale,
@@ -620,9 +619,14 @@ void EnGoma_LookAtPlayer(EnGoma* this, PlayState* play) {
     Math_ApproachS(&this->eyePitch, eyePitch, 3, 2000);
 }
 
-static int EnGoma_FullSyncChild(EnGoma* this) {
-    return this->actor.params >= 0 && this->actor.params < 3 && this->actor.parent != NULL &&
-           this->actor.parent->id == ACTOR_BOSS_GOMA;
+static int EnGoma_FullSyncChild(EnGoma* this, PlayState* play) {
+    if (this->actor.params < 0 || this->actor.params >= 3 || this->actor.parent == NULL) return false;
+    // Actor parent pointers may outlive the boss actor. Match against the
+    // current live list before dereferencing.
+    for (Actor* actor = play->actorCtx.actorLists[ACTORCAT_BOSS].head; actor; actor = actor->next) {
+        if (actor == this->actor.parent && actor->id == ACTOR_BOSS_GOMA && actor->update != NULL) return true;
+    }
+    return false;
 }
 
 static void EnGoma_ApplyHitFlags(EnGoma* this, PlayState* play, u32 dmgFlags) {
@@ -657,7 +661,7 @@ static void EnGoma_ApplyHitFlags(EnGoma* this, PlayState* play, u32 dmgFlags) {
             this->hurtTimer = 13;
         }
     } else {
-        if (EnGoma_FullSyncChild(this)) {
+        if (EnGoma_FullSyncChild(this, play)) {
             BossGoma* parent = (BossGoma*)this->actor.parent;
             parent->childrenGohmaState[this->actor.params] = -1;
         }
@@ -669,7 +673,7 @@ static void EnGoma_ApplyHitFlags(EnGoma* this, PlayState* play, u32 dmgFlags) {
 
 void EnGoma_UpdateHit(EnGoma* this, PlayState* play) {
     u32 remoteFlags = 0;
-    int remoteHit = EnGoma_FullSyncChild(this) && FullSyncLarva_PopHit(play, this->actor.params, &remoteFlags);
+    int remoteHit = EnGoma_FullSyncChild(this, play) && FullSyncLarva_PopHit(play, this->actor.params, &remoteFlags);
     if (this->hurtTimer != 0) {
         this->hurtTimer--;
         return;
@@ -878,8 +882,11 @@ void EnGoma_Update(Actor* thisx, PlayState* play) {
     EnGoma* this = (EnGoma*)thisx;
     s32 pad;
     Player* player = GET_PLAYER(play);
-    int fullSyncRole = EnGoma_FullSyncChild(this) ? FullSyncGohma_Role(play) : FULLSYNC_LOCAL;
-    if (fullSyncRole == FULLSYNC_REPLICA && EnGoma_FullSyncReplica(this, play)) return;
+    int fullSyncRole = EnGoma_FullSyncChild(this, play) ? FullSyncGohma_Role(play) : FULLSYNC_LOCAL;
+    if (fullSyncRole == FULLSYNC_REPLICA) {
+        EnGoma_FullSyncReplica(this, play);
+        return;
+    }
 
     if (this->actionTimer != 0) {
         this->actionTimer--;

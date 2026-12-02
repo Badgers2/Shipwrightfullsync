@@ -478,7 +478,10 @@ bool Anchor::PopGohmaHit(PlayState* play, u32& flags) {
 }
 
 extern "C" int FullSyncGohma_Role(PlayState* play) {
-    return Anchor::Instance ? Anchor::Instance->FullSyncRole(play) : FULLSYNC_LOCAL;
+    // One real Gohma per Deku Tree boss room. Enemy randomizer requires its own adapter.
+    return Anchor::Instance && play && play->sceneNum == SCENE_DEKU_TREE_BOSS &&
+                   !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)
+               ? Anchor::Instance->FullSyncRole(play) : FULLSYNC_LOCAL;
 }
 extern "C" void FullSyncGohma_Publish(PlayState* play, const FullSyncGohmaState* state) {
     if (Anchor::Instance && state) Anchor::Instance->PublishGohma(play, *state);
@@ -654,7 +657,8 @@ Actor* Anchor::FullSyncTarget(PlayState* play, Actor* source) {
 }
 
 extern "C" Actor* FullSyncGohma_Target(PlayState* play, Actor* source) {
-    return Anchor::Instance ? Anchor::Instance->FullSyncTarget(play, source) : &GET_PLAYER(play)->actor;
+    return FullSyncGohma_Role(play) == FULLSYNC_OWNER
+               ? Anchor::Instance->FullSyncTarget(play, source) : &GET_PLAYER(play)->actor;
 }
 extern "C" f32 FullSyncGohma_TargetDistance(PlayState* play, Actor* source) {
     return Actor_WorldDistXZToActor(source, FullSyncGohma_Target(play, source));

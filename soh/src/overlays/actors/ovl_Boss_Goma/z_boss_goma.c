@@ -2117,7 +2117,11 @@ void BossGoma_Update(Actor* thisx, PlayState* play) {
     BossGoma* this = (BossGoma*)thisx;
     s32 pad;
     int fullSyncRole = FullSyncGohma_Role(play);
-    if (fullSyncRole == FULLSYNC_REPLICA && BossGoma_FullSyncReplica(this, play)) {
+    if (fullSyncRole == FULLSYNC_REPLICA && this->actionFunc != BossGoma_Encounter &&
+        this->actionFunc != BossGoma_Defeated) {
+        // Never run a second authoritative AI while waiting for the first or
+        // next snapshot. If the lease expires, normal local play resumes.
+        BossGoma_FullSyncReplica(this, play);
         this->frameCount++;
         return;
     }

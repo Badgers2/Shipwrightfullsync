@@ -100,10 +100,12 @@ void Anchor::RegisterHooks() {
         }
 
         SendPacket_PlayerUpdate();
-        PollFullSyncAuthority();
     });
 
-    COND_HOOK(OnGameFrameUpdate, isConnected, [&]() { ProcessIncomingPacketQueue(); });
+    COND_HOOK(OnGameFrameUpdate, isConnected, [&]() {
+        ProcessIncomingPacketQueue();
+        PollFullSyncAuthority();
+    });
 
     COND_HOOK(OnPlayerSfx, isConnected, [&](u16 sfxId) { SendPacket_PlayerSfx(sfxId); });
     COND_HOOK(OnOcarinaNote, isConnected,

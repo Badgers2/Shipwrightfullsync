@@ -22,8 +22,9 @@ void Anchor::SendPacket_GiveItem(u16 modId, s16 getItemId) {
         return;
     }
 
-    if (modId == MOD_RANDOMIZER && getItemId == RG_ICE_TRAP && incomingIceTrapsFromAnchor > 0) {
-        incomingIceTrapsFromAnchor = MAX(incomingIceTrapsFromAnchor - 1, 0);
+    // Recovery hearts and damage-causing traps are personal, never team events.
+    if ((modId == MOD_NONE && (getItemId == GI_HEART || getItemId == GI_ICE_TRAP)) ||
+        (modId == MOD_RANDOMIZER && getItemId == RG_ICE_TRAP)) {
         return;
     }
 
@@ -60,7 +61,8 @@ void Anchor::HandlePacket_GiveItem(nlohmann::json payload) {
     }
 
     // FullSync shares health upgrades, not healing, damage or recovery hearts.
-    if (getItemEntry.modIndex == MOD_NONE && getItemEntry.itemId == ITEM_HEART) {
+    if ((modId == MOD_NONE && (getItemId == GI_HEART || getItemId == GI_ICE_TRAP)) ||
+        (modId == MOD_RANDOMIZER && getItemId == RG_ICE_TRAP) || getItemEntry.itemId == ITEM_HEART) {
         return;
     }
     const auto localHealth = gSaveContext.health;
@@ -72,16 +74,11 @@ void Anchor::HandlePacket_GiveItem(nlohmann::json payload) {
         }
         Item_Give(gPlayState, static_cast<u8>(getItemEntry.itemId));
     } else if (getItemEntry.modIndex == MOD_RANDOMIZER) {
-        if (getItemEntry.getItemId == RG_ICE_TRAP) {
-            gSaveContext.ship.pendingIceTrapCount++;
-            incomingIceTrapsFromAnchor++;
-        } else {
-            Randomizer_Item_Give(gPlayState, getItemEntry);
-        }
+        Randomizer_Item_Give(gPlayState, getItemEntry);
     }
 
     // Handle if the player gets a 4th heart piece (usually handled in z_message)
-    s32 heartPieces = (s32)(gSaveContext.inventory.questItems & 0xF0000000) >> (QUEST_HEART_PIECE + 4);
+    u32 heartPieces = (gSaveContext.inventory.questItems & 0xF0000000) >> (QUEST_HEART_PIECE + 4);
     if (heartPieces >= 4) {
         gSaveContext.inventory.questItems &= ~0xF0000000;
         gSaveContext.inventory.questItems += (heartPieces % 4) << (QUEST_HEART_PIECE + 4);
