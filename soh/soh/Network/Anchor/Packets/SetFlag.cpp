@@ -2,6 +2,7 @@
 
 #include "soh/Network/Anchor/Anchor.h"
 #include "soh/Enhancements/game-interactor/GameInteractionEffect.h"
+#include "soh/Network/Anchor/FullSyncFlags.h"
 
 extern "C" {
 #include "functions.h"
@@ -15,14 +16,25 @@ extern PlayState* gPlayState;
  */
 
 void Anchor::SendPacket_SetFlag(s16 sceneNum, s16 flagType, s16 flag) {
-    if (!IsSaveLoaded() || !roomState.syncItemsAndFlags) {
+    if (!IsSaveLoaded() || !roomState.syncItemsAndFlags || isProcessingIncomingPacket) {
         return;
     }
 
+    if (sceneNum != SCENE_ID_MAX) {
+        if (!FullSyncFlags::ValidScene(sceneNum, flagType, flag) ||
+            FullSyncFlags::IsLocal(sceneNum, flagType, flag)) return;
+        if (FullSyncFlags::IsTransient(flagType, flag) &&
+            CVarGetInteger(CVAR_REMOTE_ANCHOR("FullSyncAuthority"), 0)) {
+            SendFullSyncTempFlag(sceneNum, flagType, flag, true);
+            return;
+        }
+    }
     nlohmann::json payload;
     payload["type"] = SET_FLAG;
     payload["targetTeamId"] = CVarGetString(CVAR_REMOTE_ANCHOR("TeamId"), "default");
-    payload["addToQueue"] = true;
+    if (sceneNum == SCENE_ID_MAX || !FullSyncFlags::IsTransient(flagType, flag)) {
+        payload["addToQueue"] = true;
+    }
     payload["sceneNum"] = sceneNum;
     payload["flagType"] = flagType;
     payload["flag"] = flag;
@@ -47,10 +59,10 @@ void Anchor::HandlePacket_SetFlag(nlohmann::json payload) {
     }
 
     if (sceneNum == SCENE_ID_MAX) {
-        auto effect = new GameInteractionEffect::SetFlag();
-        effect->parameters[0] = flagType;
-        effect->parameters[1] = flag;
-        effect->Apply();
+        GameInteractionEffect::SetFlag effect;
+        effect.parameters[0] = flagType;
+        effect.parameters[1] = flag;
+        effect.Apply();
 
         // Special case: If King Zora moved, and the player has Ruto's Letter, convert it to an empty bottle
         if (flagType == FLAG_EVENT_CHECK_INF && flag == EVENTCHKINF_KING_ZORA_MOVED &&
@@ -58,32 +70,16 @@ void Anchor::HandlePacket_SetFlag(nlohmann::json payload) {
             Inventory_ReplaceItem(gPlayState, ITEM_LETTER_RUTO, ITEM_BOTTLE);
         }
     } else {
-        // Special case: Ignore water temple water level flags, stored at 0x1C, 0x1D, 0x1E.
-        if (sceneNum == SCENE_WATER_TEMPLE && flagType == FLAG_SCENE_SWITCH &&
-            (flag == 0x1C || flag == 0x1D || flag == 0x1E)) {
-            return;
-        }
+        if (!FullSyncFlags::ValidScene(sceneNum, flagType, flag) ||
+            FullSyncFlags::IsLocal(sceneNum, flagType, flag)) return;
+        // FullSync clients accept transient flags only from the new live scope.
+        if (FullSyncFlags::IsTransient(flagType, flag) &&
+            CVarGetInteger(CVAR_REMOTE_ANCHOR("FullSyncAuthority"), 0)) return;
 
-        // Special case: Ignore forest temple elevator flag, stored at 0x1B.
-        if (sceneNum == SCENE_FOREST_TEMPLE && flagType == FLAG_SCENE_SWITCH && flag == 0x1B) {
-            return;
-        }
-
-        // Special case: Ignore tower collapse timer start, stored 0x36.
-        if (sceneNum == SCENE_GANONS_TOWER_COLLAPSE_EXTERIOR && flagType == FLAG_SCENE_SWITCH && flag == 0x36) {
-            return;
-        }
-
-        // Special case: Ignore Great Fairy cutscenes, stored 0x38.
-        if ((sceneNum == SCENE_GREAT_FAIRYS_FOUNTAIN_MAGIC || sceneNum == SCENE_GREAT_FAIRYS_FOUNTAIN_SPELLS) &&
-            flagType == FLAG_SCENE_SWITCH && flag == 0x38) {
-            return;
-        }
-
-        auto effect = new GameInteractionEffect::SetSceneFlag();
-        effect->parameters[0] = sceneNum;
-        effect->parameters[1] = flagType;
-        effect->parameters[2] = flag;
-        effect->Apply();
+        GameInteractionEffect::SetSceneFlag effect;
+        effect.parameters[0] = sceneNum;
+        effect.parameters[1] = flagType;
+        effect.parameters[2] = flag;
+        effect.Apply();
     }
 }

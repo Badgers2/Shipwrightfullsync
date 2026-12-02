@@ -140,6 +140,8 @@ class Anchor : public Network {
     void HandlePacket_ServerMessage(nlohmann::json payload);
     void HandlePacket_SetCheckStatus(nlohmann::json payload);
     void HandlePacket_SetFlag(nlohmann::json payload);
+    void SendFullSyncTempFlag(s16 scene, s16 type, s16 flag, bool set);
+    void HandlePacket_FullSyncTempFlag(const nlohmann::json& payload);
     void HandlePacket_TeleportTo(nlohmann::json payload);
     void HandlePacket_UnsetFlag(nlohmann::json payload);
     void HandlePacket_UpdateBeansCount(nlohmann::json payload);
