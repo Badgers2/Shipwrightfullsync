@@ -962,8 +962,12 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
     if (!ReadFullSyncArray(state.at("customFloat"), s.customFloat, -100000, 100000)) return;
     // Actor adapters impose tighter phase/animation/limb/element bounds.
     if (s.phase != FULLSYNC_ENEMY_REMOVED &&
-        ((type == ACTOR_EN_TITE && (s.phase > 10 || s.animation > 5 || s.limbCount != 25 || s.elementCount != 1)) ||
-         (type == ACTOR_EN_DEKUBABA && (s.phase > 15 || s.animation > 1 || s.limbCount != 8 || s.elementCount != 7)))) return;
+        ((type == ACTOR_EN_TITE && (s.phase > 10 || s.animation > 5 || s.limbCount != 25 || s.elementCount != 1 ||
+             s.custom[0] < 0 || s.custom[0] > 12 || s.custom[1] < 0 || s.custom[1] > 2 ||
+             s.custom[3] < 0 || s.custom[3] > 255 || s.custom[4] < 0 || s.custom[4] > 15 ||
+             s.custom[5] < 0 || s.custom[5] > 47 || s.custom[6] < 0 || s.custom[6] > 127)) ||
+         (type == ACTOR_EN_DEKUBABA && (s.phase > 14 || s.animation > 1 || s.limbCount != 8 || s.elementCount != 7 ||
+             s.custom[0] < 0 || s.custom[0] > 1000 || s.customFloat[0] < 0 || s.customFloat[0] > 1000)))) return;
     for (int i = 0; i < s.elementCount; ++i) {
         if (s.spheres[i * 4 + 3] < 0 || s.spheres[i * 4 + 3] > 2000) return;
     }
