@@ -1,4 +1,6 @@
 #include "z_boss_dodongo.h"
+#include "soh/Network/Anchor/FullSyncGohma.h"
+#include "soh/Network/Anchor/FullSyncDodongo.h"
 #include "textures/boss_title_cards/object_kingdodongo.h"
 #include "objects/object_kingdodongo/object_kingdodongo.h"
 #include "overlays/actors/ovl_Door_Warp1/z_door_warp1.h"
@@ -303,7 +305,10 @@ s32 BossDodongo_AteExplosive(BossDodongo* this, PlayState* play) {
         dy = currentExplosive->world.pos.y - this->mouthPos.y;
         dz = currentExplosive->world.pos.z - this->mouthPos.z;
 
-        if ((fabsf(dx) < 40.0f) && (fabsf(dy) < 40.0f) && (fabsf(dz) < 40.0f)) {
+        if (currentExplosive->update != NULL && (fabsf(dx) < 40.0f) && (fabsf(dy) < 40.0f) && (fabsf(dz) < 40.0f)) {
+            if (FullSyncDodongo_Role(play) == FULLSYNC_REPLICA) {
+                FullSyncDodongo_SendBomb(play, &currentExplosive->world.pos);
+            }
             Actor_Kill(currentExplosive);
             return true;
         }
@@ -804,6 +809,17 @@ void BossDodongo_BlowFire(BossDodongo* this, PlayState* play) {
     }
 }
 
+static int BossDodongo_FullSyncAteBomb(BossDodongo* this, PlayState* play) {
+    Vec3f position;
+    while (FullSyncDodongo_PopBomb(play, &position)) {
+        // Small tolerance for the moving jaw and in-flight network delay.
+        if (fabsf(position.x - this->mouthPos.x) < 80.0f &&
+            fabsf(position.y - this->mouthPos.y) < 80.0f &&
+            fabsf(position.z - this->mouthPos.z) < 80.0f) return true;
+    }
+    return false;
+}
+
 void BossDodongo_Inhale(BossDodongo* this, PlayState* PlayState) {
     this->unk_1E2 = 1;
 
@@ -819,7 +835,8 @@ void BossDodongo_Inhale(BossDodongo* this, PlayState* PlayState) {
     } else {
         this->unk_1AC++;
 
-        if ((this->unk_1AC > 20) && (this->unk_1AC < 82) && BossDodongo_AteExplosive(this, PlayState)) {
+        if ((this->unk_1AC > 20) && (this->unk_1AC < 82) &&
+            (BossDodongo_AteExplosive(this, PlayState) || BossDodongo_FullSyncAteBomb(this, PlayState))) {
             Audio_PlayActorSound2(&this->actor, NA_SE_EN_DODO_K_DRINK);
             BossDodongo_SetupExplode(this);
         }
@@ -896,7 +913,7 @@ void BossDodongo_Walk(BossDodongo* this, PlayState* play) {
     }
 
     if ((this->unk_1DA == 0) && (this->unk_1BC == 0)) {
-        if ((this->actor.xzDistToPlayer < 500.0f) && (this->unk_1A4 != 0) && !this->playerPosInRange) {
+        if ((Actor_WorldDistXZToActor(&this->actor, FullSyncDodongo_Target(play, &this->actor)) < 500.0f) && (this->unk_1A4 != 0) && !this->playerPosInRange) {
             BossDodongo_SetupInhale(this);
             BossDodongo_SpawnFire(this, play, -1);
         }
@@ -993,6 +1010,234 @@ void BossDodongo_Roll(BossDodongo* this, PlayState* play) {
     }
 }
 
+
+static s16 BossDodongo_FullSyncPhase(BossDodongo* this) {
+    if (this->actionFunc == BossDodongo_Walk) return 1;
+    if (this->actionFunc == BossDodongo_Inhale) return 2;
+    if (this->actionFunc == BossDodongo_BlowFire) return 3;
+    if (this->actionFunc == BossDodongo_Roll) return 4;
+    if (this->actionFunc == BossDodongo_Explode) return 5;
+    if (this->actionFunc == BossDodongo_LayDown) return 6;
+    if (this->actionFunc == BossDodongo_Vulnerable) return 7;
+    if (this->actionFunc == BossDodongo_GetUp) return 8;
+    if (this->actionFunc == BossDodongo_Damaged) return 9;
+    if (this->actionFunc == BossDodongo_DeathCutscene) return 10;
+    return 0;
+}
+
+static void BossDodongo_FullSyncPublish(BossDodongo* this, PlayState* play) {
+    FullSyncDodongoState s = { 0 };
+    s.phase = BossDodongo_FullSyncPhase(this);
+    if (!s.phase || (this->unk_1BC != 0 && s.phase != 10) ||
+        this->skelAnime.limbCount > 64 || this->skelAnime.jointTable == NULL) return;
+    s.health = this->health > 0 ? this->health : 0;
+    s.unk_19E = this->unk_19E;
+    s.unk_1A0 = this->unk_1A0;
+    s.unk_1A2 = this->unk_1A2;
+    s.unk_1A4 = this->unk_1A4;
+    s.unk_1A6 = this->unk_1A6;
+    s.numWallCollisions = this->numWallCollisions;
+    s.unk_1AA = this->unk_1AA;
+    s.unk_1AC = this->unk_1AC;
+    s.unk_1AE = this->unk_1AE;
+    s.unk_1B0 = this->unk_1B0;
+    s.playerYawInRange = this->playerYawInRange;
+    s.playerPosInRange = this->playerPosInRange;
+    s.unk_1BE = this->unk_1BE;
+    s.unk_1C0 = this->unk_1C0;
+    s.unk_1C4 = this->unk_1C4;
+    s.unk_1C8 = this->unk_1C8;
+    s.unk_1DA = this->unk_1DA;
+    s.unk_1DC = this->unk_1DC;
+    s.unk_1DE = this->unk_1DE;
+    s.unk_1E0 = this->unk_1E0;
+    s.unk_1E2 = this->unk_1E2;
+    s.unk_1E4 = this->unk_1E4;
+    s.unk_1E8 = this->unk_1E8;
+    s.unk_1EC = this->unk_1EC;
+    s.unk_1F8 = this->unk_1F8;
+    s.unk_1FC = this->unk_1FC;
+    s.unk_200 = this->unk_200;
+    s.unk_204 = this->unk_204;
+    s.unk_208 = this->unk_208;
+    s.unk_20C = this->unk_20C;
+    s.colorFilterR = this->colorFilterR;
+    s.colorFilterG = this->colorFilterG;
+    s.colorFilterB = this->colorFilterB;
+    s.colorFilterMin = this->colorFilterMin;
+    s.colorFilterMax = this->colorFilterMax;
+    s.unk_224 = this->unk_224;
+    s.unk_228 = this->unk_228;
+    s.unk_23C = this->unk_23C;
+    s.unk_240 = this->unk_240;
+    s.unk_244 = this->unk_244;
+    for (int i = 0; i < 50; ++i) s.unk_25C[i] = this->unk_25C[i];
+    for (int i = 0; i < 50; ++i) s.unk_324[i] = this->unk_324[i];
+    s.position[0] = this->actor.world.pos.x;
+    s.worldRot[0] = this->actor.world.rot.x;
+    s.shapeRot[0] = this->actor.shape.rot.x;
+    s.vec[0] = this->vec.x;
+    s.mouthPos[0] = this->mouthPos.x;
+    s.firePos[0] = this->firePos.x;
+    s.position[1] = this->actor.world.pos.y;
+    s.worldRot[1] = this->actor.world.rot.y;
+    s.shapeRot[1] = this->actor.shape.rot.y;
+    s.vec[1] = this->vec.y;
+    s.mouthPos[1] = this->mouthPos.y;
+    s.firePos[1] = this->firePos.y;
+    s.position[2] = this->actor.world.pos.z;
+    s.worldRot[2] = this->actor.world.rot.z;
+    s.shapeRot[2] = this->actor.shape.rot.z;
+    s.vec[2] = this->vec.z;
+    s.mouthPos[2] = this->mouthPos.z;
+    s.firePos[2] = this->firePos.z;
+    s.speedXZ = this->actor.speedXZ;
+    s.velocityY = this->actor.velocity.y;
+    s.gravity = this->actor.gravity;
+    s.shapeYOffset = this->actor.shape.yOffset;
+    s.animationFrame = this->skelAnime.curFrame;
+    s.animationSpeed = this->skelAnime.playSpeed;
+    for (int i = 0; i < this->skelAnime.limbCount; ++i) {
+        s.joints[3 * i] = this->skelAnime.jointTable[i].x;
+        s.joints[3 * i + 1] = this->skelAnime.jointTable[i].y;
+        s.joints[3 * i + 2] = this->skelAnime.jointTable[i].z;
+    }
+    FullSyncDodongo_Publish(play, &s);
+}
+
+static int BossDodongo_FullSyncReplica(BossDodongo* this, PlayState* play) {
+    FullSyncDodongoState s;
+    if (!FullSyncDodongo_Read(play, &s) || this->skelAnime.limbCount > 64 || !this->skelAnime.jointTable) return false;
+    s16 previousPhase = BossDodongo_FullSyncPhase(this);
+    s16 previousFire = this->unk_1AE;
+    for (int i = 0; i < 19; ++i) {
+        if (this->collider.elements[i].info.bumperFlags & BUMP_HIT) {
+            ColliderInfo* hit = this->collider.elements[i].info.acHitInfo;
+            this->collider.elements[i].info.bumperFlags &= ~BUMP_HIT;
+            if (hit && s.unk_1C0 == 0 && (s.phase == 2 || (i == 0 && (s.phase == 6 || s.phase == 7)))) {
+                FullSyncDodongo_SendHit(play, i, hit->toucher.dmgFlags);
+            }
+        }
+    }
+    this->actor.world.pos.x = s.position[0];
+    this->actor.world.rot.x = s.worldRot[0];
+    this->actor.shape.rot.x = s.shapeRot[0];
+    this->vec.x = s.vec[0];
+    this->mouthPos.x = s.mouthPos[0];
+    this->firePos.x = s.firePos[0];
+    this->actor.world.pos.y = s.position[1];
+    this->actor.world.rot.y = s.worldRot[1];
+    this->actor.shape.rot.y = s.shapeRot[1];
+    this->vec.y = s.vec[1];
+    this->mouthPos.y = s.mouthPos[1];
+    this->firePos.y = s.firePos[1];
+    this->actor.world.pos.z = s.position[2];
+    this->actor.world.rot.z = s.worldRot[2];
+    this->actor.shape.rot.z = s.shapeRot[2];
+    this->vec.z = s.vec[2];
+    this->mouthPos.z = s.mouthPos[2];
+    this->firePos.z = s.firePos[2];
+    this->health = s.health;
+    if (s.phase == 10) {
+        BossDodongo_SetupDeathCutscene(this);
+        Enemy_StartFinishingBlow(play, &this->actor);
+        return true;
+    }
+    if (previousPhase != s.phase || (s.phase == 1 && this->unk_1AA != s.unk_1AA)) {
+        switch (s.phase) {
+            case 1:
+                BossDodongo_SetupWalk(this);
+                if (s.unk_1AA) Animation_PlayLoop(&this->skelAnime, &object_kingdodongo_Anim_01CAE0);
+                break;
+            case 2: BossDodongo_SetupInhale(this); break;
+            case 3: BossDodongo_SetupBlowFire(this); break;
+            case 4: BossDodongo_SetupRoll(this); break;
+            case 5: BossDodongo_SetupExplode(this); break;
+            case 6:
+                Animation_Change(&this->skelAnime, &object_kingdodongo_Anim_004E0C, 1.0f, 0.0f,
+                                 Animation_GetLastFrame(&object_kingdodongo_Anim_004E0C), ANIMMODE_ONCE, -5.0f);
+                this->actionFunc = BossDodongo_LayDown;
+                break;
+            case 7:
+                Animation_Change(&this->skelAnime, &object_kingdodongo_Anim_0042A8, 1.0f, 0.0f,
+                                 Animation_GetLastFrame(&object_kingdodongo_Anim_0042A8), ANIMMODE_LOOP, -5.0f);
+                this->actionFunc = BossDodongo_Vulnerable;
+                break;
+            case 8:
+                Animation_Change(&this->skelAnime, &object_kingdodongo_Anim_009D10, 1.0f, 0.0f,
+                                 Animation_GetLastFrame(&object_kingdodongo_Anim_009D10), ANIMMODE_ONCE, -5.0f);
+                this->actionFunc = BossDodongo_GetUp;
+                break;
+            case 9: BossDodongo_SetupDamaged(this); break;
+            default: return false;
+        }
+    }
+    this->actor.flags |= ACTOR_FLAG_ATTENTION_ENABLED;
+    this->unk_19E = s.unk_19E;
+    this->unk_1A0 = s.unk_1A0;
+    this->unk_1A2 = s.unk_1A2;
+    this->unk_1A4 = s.unk_1A4;
+    this->unk_1A6 = s.unk_1A6;
+    this->numWallCollisions = s.numWallCollisions;
+    this->unk_1AA = s.unk_1AA;
+    this->unk_1AC = s.unk_1AC;
+    this->unk_1AE = s.unk_1AE;
+    this->unk_1B0 = s.unk_1B0;
+    this->playerYawInRange = s.playerYawInRange;
+    this->playerPosInRange = s.playerPosInRange;
+    this->unk_1BE = s.unk_1BE;
+    this->unk_1C0 = s.unk_1C0;
+    this->unk_1C4 = s.unk_1C4;
+    this->unk_1C8 = s.unk_1C8;
+    this->unk_1DA = s.unk_1DA;
+    this->unk_1DC = s.unk_1DC;
+    this->unk_1DE = s.unk_1DE;
+    this->unk_1E0 = s.unk_1E0;
+    this->unk_1E2 = s.unk_1E2;
+    this->unk_1E4 = s.unk_1E4;
+    this->unk_1E8 = s.unk_1E8;
+    this->unk_1EC = s.unk_1EC;
+    this->unk_1F8 = s.unk_1F8;
+    this->unk_1FC = s.unk_1FC;
+    this->unk_200 = s.unk_200;
+    this->unk_204 = s.unk_204;
+    this->unk_208 = s.unk_208;
+    this->unk_20C = s.unk_20C;
+    this->colorFilterR = s.colorFilterR;
+    this->colorFilterG = s.colorFilterG;
+    this->colorFilterB = s.colorFilterB;
+    this->colorFilterMin = s.colorFilterMin;
+    this->colorFilterMax = s.colorFilterMax;
+    this->unk_224 = s.unk_224;
+    this->unk_228 = s.unk_228;
+    this->unk_23C = s.unk_23C;
+    this->unk_240 = s.unk_240;
+    this->unk_244 = s.unk_244;
+    for (int i = 0; i < 50; ++i) this->unk_25C[i] = s.unk_25C[i];
+    for (int i = 0; i < 50; ++i) this->unk_324[i] = s.unk_324[i];
+    this->actor.speedXZ = s.speedXZ;
+    this->actor.velocity.y = s.velocityY;
+    this->actor.gravity = s.gravity;
+    this->actor.shape.yOffset = s.shapeYOffset;
+    this->skelAnime.curFrame = s.animationFrame;
+    this->skelAnime.playSpeed = s.animationSpeed;
+    for (int i = 0; i < this->skelAnime.limbCount; ++i) {
+        this->skelAnime.jointTable[i].x = s.joints[3 * i];
+        this->skelAnime.jointTable[i].y = s.joints[3 * i + 1];
+        this->skelAnime.jointTable[i].z = s.joints[3 * i + 2];
+    }
+    if (s.phase == 2) {
+        if (previousPhase != 2) BossDodongo_SpawnFire(this, play, -1);
+        if (s.unk_1AC > 20 && s.unk_1AC < 82) BossDodongo_AteExplosive(this, play);
+    }
+    if (s.phase == 3) {
+        int first = previousPhase == 3 ? previousFire : 0;
+        if (first < s.unk_1AE - 3) first = s.unk_1AE - 3;
+        for (int i = first; i < s.unk_1AE; ++i) BossDodongo_SpawnFire(this, play, i);
+    }
+    return true;
+}
+
 void BossDodongo_Update(Actor* thisx, PlayState* play2) {
     PlayState* play = play2;
     BossDodongo* this = (BossDodongo*)thisx;
@@ -1001,6 +1246,18 @@ void BossDodongo_Update(Actor* thisx, PlayState* play2) {
     Player* player = GET_PLAYER(play);
     Player* player2 = GET_PLAYER(play);
     s32 pad;
+    int fullSyncRole = FullSyncDodongo_Role(play);
+    int replica = fullSyncRole == FULLSYNC_REPLICA && this->unk_1BC == 0 &&
+                  this->actionFunc != BossDodongo_IntroCutscene && this->actionFunc != BossDodongo_DeathCutscene;
+    if (replica) {
+        if (!BossDodongo_FullSyncReplica(this, play)) return;
+    } else {
+        // Stale remote bomb intents must not survive into the next inhale.
+        if (fullSyncRole == FULLSYNC_OWNER && (this->actionFunc != BossDodongo_Inhale ||
+            this->unk_1AC <= 20 || this->unk_1AC >= 82)) {
+            Vec3f discarded;
+            while (FullSyncDodongo_PopBomb(play, &discarded)) {}
+        }
 
     this->unk_1E2 = 0;
     this->unk_19E++;
@@ -1051,6 +1308,7 @@ void BossDodongo_Update(Actor* thisx, PlayState* play2) {
     Math_SmoothStepToF(&thisx->shape.yOffset, this->unk_228, 1.0f, 100.0f, 0.0f);
     Actor_MoveXZGravity(thisx);
     BossDodongo_UpdateDamage(this, play);
+    }
     Actor_UpdateBgCheckInfo(play, thisx, 10.0f, 10.0f, 20.0f, 4);
     Math_SmoothStepToF(&this->unk_208, 0, 1, 0.001f, 0.0);
     Math_SmoothStepToF(&this->unk_20C, 0, 1, 0.001f, 0.0);
@@ -1277,6 +1535,9 @@ void BossDodongo_Update(Actor* thisx, PlayState* play2) {
 
     Math_SmoothStepToF(&this->unk_244, 0.0f, 1.0f, 2.0f, 0.0f);
     BossDodongo_UpdateEffects(play);
+    if (fullSyncRole == FULLSYNC_OWNER && (this->unk_19E % 2 == 0 || this->actionFunc == BossDodongo_DeathCutscene)) {
+        BossDodongo_FullSyncPublish(this, play);
+    }
 }
 
 s32 BossDodongo_OverrideLimbDraw(PlayState* play, s32 limbIndex, Gfx** dList, Vec3f* pos, Vec3s* rot, void* thisx) {
@@ -1401,10 +1662,10 @@ f32 func_808C4F6C(BossDodongo* this, PlayState* play) {
     s32 pad;
     f32 temp_f2;
     f32 rotation;
-    Player* player = GET_PLAYER(play);
+    Actor* target = FullSyncDodongo_Target(play, &this->actor);
 
-    xDiff = player->actor.world.pos.x - this->actor.world.pos.x;
-    zDiff = player->actor.world.pos.z - this->actor.world.pos.z;
+    xDiff = target->world.pos.x - this->actor.world.pos.x;
+    zDiff = target->world.pos.z - this->actor.world.pos.z;
 
     rotation = Math_CosS(-this->actor.world.rot.y);
     sp2C = (Math_SinS(-this->actor.world.rot.y) * zDiff) + (rotation * xDiff);
@@ -1424,10 +1685,10 @@ f32 func_808C50A8(BossDodongo* this, PlayState* play) {
     s32 pad;
     f32 temp_f2;
     f32 rotation;
-    Player* player = GET_PLAYER(play);
+    Actor* target = FullSyncDodongo_Target(play, &this->actor);
 
-    xDiff = player->actor.world.pos.x - this->actor.world.pos.x;
-    zDiff = player->actor.world.pos.z - this->actor.world.pos.z;
+    xDiff = target->world.pos.x - this->actor.world.pos.x;
+    zDiff = target->world.pos.z - this->actor.world.pos.z;
 
     rotation = Math_CosS(-0x8000 - this->actor.world.rot.y);
     sp2C = (Math_SinS(-0x8000 - this->actor.world.rot.y) * zDiff) + (rotation * xDiff);
@@ -1442,7 +1703,7 @@ f32 func_808C50A8(BossDodongo* this, PlayState* play) {
 }
 
 void BossDodongo_PlayerYawCheck(BossDodongo* this, PlayState* play) {
-    s16 yawDiff = Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor) - this->actor.world.rot.y;
+    s16 yawDiff = Actor_WorldYawTowardActor(&this->actor, FullSyncDodongo_Target(play, &this->actor)) - this->actor.world.rot.y;
 
     if ((yawDiff < 0x38E3) && (-0x38E3 < yawDiff)) {
         this->playerYawInRange = true;
@@ -1473,53 +1734,45 @@ void BossDodongo_SpawnFire(BossDodongo* this, PlayState* play, s16 params) {
                        this->vec.z, 0, this->actor.shape.rot.y, 0, params);
 }
 
-void BossDodongo_UpdateDamage(BossDodongo* this, PlayState* play) {
-    s32 pad;
-    ColliderInfo* item1;
-    u8 swordDamage;
-    s32 damage;
-    ColliderInfo* item2;
-    s16 i;
+static int BossDodongo_ApplyHit(BossDodongo* this, PlayState* play, int limb, u32 flags) {
+    if (this->unk_1C0 != 0 || this->actionFunc == BossDodongo_DeathCutscene) return false;
+    if (this->actionFunc == BossDodongo_Inhale && (flags & (0x10 | 4))) {
+        this->unk_1C0 = 2;
+        BossDodongo_SetupWalk(this);
+        this->unk_1DA = 0x32;
+        return true;
+    }
+    if (limb == 0 && (this->actionFunc == BossDodongo_Vulnerable || this->actionFunc == BossDodongo_LayDown)) {
+        u8 damage = CollisionCheck_GetSwordDamage(flags, play);
+        if (damage) {
+            Audio_PlayActorSound2(&this->actor, NA_SE_EN_DODO_K_DAMAGE);
+            BossDodongo_SetupDamaged(this);
+            this->unk_1C0 = 5;
+            this->health -= damage;
+            return true;
+        }
+    }
+    return false;
+}
 
-    if ((this->health <= 0) && (this->actionFunc != BossDodongo_DeathCutscene)) {
+void BossDodongo_UpdateDamage(BossDodongo* this, PlayState* play) {
+    FullSyncDodongoHit remote;
+    int hasRemote = FullSyncDodongo_PopHit(play, &remote);
+    if (this->health <= 0 && this->actionFunc != BossDodongo_DeathCutscene) {
         BossDodongo_SetupDeathCutscene(this);
         Enemy_StartFinishingBlow(play, &this->actor);
         return;
     }
-
-    if (this->unk_1C0 == 0) {
-        if (this->actionFunc == BossDodongo_Inhale) {
-            for (i = 0; i < 19; i++) {
-                if (this->collider.elements[i].info.bumperFlags & 2) {
-                    item1 = this->collider.elements[i].info.acHitInfo;
-                    item2 = item1;
-
-                    if ((item2->toucher.dmgFlags & 0x10) || (item2->toucher.dmgFlags & 4)) {
-                        this->collider.elements[i].info.bumperFlags &= ~2;
-                        this->unk_1C0 = 2;
-                        BossDodongo_SetupWalk(this);
-                        this->unk_1DA = 0x32;
-                        return;
-                    }
-                }
-            }
-        }
-
-        if (this->collider.elements->info.bumperFlags & 2) {
-            this->collider.elements->info.bumperFlags &= ~2;
-            item1 = this->collider.elements[0].info.acHitInfo;
-            if ((this->actionFunc == BossDodongo_Vulnerable) || (this->actionFunc == BossDodongo_LayDown)) {
-                swordDamage = damage = CollisionCheck_GetSwordDamage(item1->toucher.dmgFlags, play);
-
-                if (damage != 0) {
-                    Audio_PlayActorSound2(&this->actor, NA_SE_EN_DODO_K_DAMAGE);
-                    BossDodongo_SetupDamaged(this);
-                    this->unk_1C0 = 5;
-                    this->health -= swordDamage;
-                }
-            }
+    if (this->unk_1C0 != 0) return;
+    for (int i = 0; i < 19; ++i) {
+        if ((i == 0 || this->actionFunc == BossDodongo_Inhale) &&
+            (this->collider.elements[i].info.bumperFlags & BUMP_HIT)) {
+            ColliderInfo* hit = this->collider.elements[i].info.acHitInfo;
+            this->collider.elements[i].info.bumperFlags &= ~BUMP_HIT;
+            if (hit && BossDodongo_ApplyHit(this, play, i, hit->toucher.dmgFlags)) return;
         }
     }
+    if (hasRemote) BossDodongo_ApplyHit(this, play, remote.limb, remote.flags);
 }
 
 void BossDodongo_SetupDeathCutscene(BossDodongo* this) {

@@ -13,6 +13,7 @@ extern "C" {
 #include "variables.h"
 #include "z64.h"
 #include "FullSyncGohma.h"
+#include "FullSyncDodongo.h"
 }
 
 void DummyPlayer_Init(Actor* actor, PlayState* play);
@@ -91,6 +92,11 @@ class Anchor : public Network {
     FullSyncLarvaState fullSyncLarvae[3]{};
     uint32_t fullSyncLarvaAges[3]{1000, 1000, 1000};
     std::queue<u32> fullSyncLarvaHits[3];
+    FullSyncDodongoState fullSyncDodongoSnapshot{};
+    uint32_t fullSyncDodongoAge = 1000;
+    std::queue<FullSyncDodongoHit> fullSyncDodongoHits;
+    std::queue<Vec3f> fullSyncDodongoBombs;
+    void HandlePacket_FullSyncDodongo(const nlohmann::json& payload, const std::string& kind);
     void ResetFullSyncCombat();
     void HandlePacket_FullSyncLarva(const nlohmann::json& payload, bool hit);
     void ResetFullSync();
@@ -147,6 +153,12 @@ class Anchor : public Network {
     bool ReadLarva(PlayState* play, int child, FullSyncLarvaState& state);
     void SendLarvaHit(PlayState* play, int child, u32 flags);
     bool PopLarvaHit(PlayState* play, int child, u32& flags);
+    void PublishDodongo(PlayState* play, const FullSyncDodongoState& state);
+    bool ReadDodongo(PlayState* play, FullSyncDodongoState& state);
+    void SendDodongoHit(PlayState* play, int limb, u32 flags);
+    bool PopDodongoHit(PlayState* play, FullSyncDodongoHit& hit);
+    void SendDodongoBomb(PlayState* play, const Vec3f& position);
+    bool PopDodongoBomb(PlayState* play, Vec3f& position);
     inline static const std::string clientVersion = (char*)gGitCommitHash;
 
     // Packet types //
