@@ -15,6 +15,7 @@ extern "C" {
 #include "FullSyncGohma.h"
 #include "FullSyncDodongo.h"
 #include "FullSyncKeese.h"
+#include "FullSyncEnemy.h"
 }
 
 void DummyPlayer_Init(Actor* actor, PlayState* play);
@@ -106,6 +107,14 @@ class Anchor : public Network {
     };
     std::map<u32, KeeseReplica> fullSyncKeese;
     void HandlePacket_FullSyncKeese(const nlohmann::json& payload, const std::string& kind);
+    struct EnemyReplica {
+        FullSyncEnemyState state{};
+        uint32_t age = 1000;
+        std::queue<FullSyncEnemyHit> hits;
+        int contact = 0; // 1 = body hit, 2 = shield bounce
+    };
+    std::map<uint64_t, EnemyReplica> fullSyncEnemies;
+    void HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std::string& kind);
     void ResetFullSyncCombat();
     void HandlePacket_FullSyncLarva(const nlohmann::json& payload, bool hit);
     void ResetFullSync();
@@ -156,6 +165,12 @@ class Anchor : public Network {
     uint64_t fullSyncSceneEpoch = 0;
     int FullSyncRole(PlayState* play);
     Actor* FullSyncTarget(PlayState* play, Actor* source);
+    void PublishEnemy(PlayState* play, u32 id, s16 type, const FullSyncEnemyState& state);
+    bool ReadEnemy(PlayState* play, u32 id, s16 type, FullSyncEnemyState& state);
+    void SendEnemyHit(PlayState* play, u32 id, s16 type, int element, u32 flags);
+    bool PopEnemyHit(PlayState* play, u32 id, s16 type, FullSyncEnemyHit& hit);
+    void SendEnemyContact(PlayState* play, u32 id, s16 type, bool bounced);
+    int PopEnemyContact(PlayState* play, u32 id, s16 type);
     void PublishKeese(PlayState* play, u32 id, const FullSyncKeeseState& state);
     bool ReadKeese(PlayState* play, u32 id, FullSyncKeeseState& state);
     void SendKeeseHit(PlayState* play, u32 id, u32 flags);

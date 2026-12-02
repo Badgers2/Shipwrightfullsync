@@ -26,6 +26,7 @@ void Anchor::ResetFullSync() {
 
 void Anchor::ResetFullSyncCombat() {
     fullSyncKeese.clear();
+    fullSyncEnemies.clear();
     fullSyncDodongoAge = 1000;
     fullSyncDodongoHits = {};
     fullSyncDodongoBombs = {};
@@ -56,6 +57,7 @@ void Anchor::PollFullSyncAuthority() {
     for (auto& [id, entry] : fullSyncKeese) {
         if (entry.age < 1000) ++entry.age;
     }
+    for (auto& [id, entry] : fullSyncEnemies) if (entry.age < 1000) ++entry.age;
     if (++fullSyncPollFrames < 20) return;
     fullSyncPollFrames = 0;
     SendPacket_UpdateClientState();
@@ -64,6 +66,10 @@ void Anchor::PollFullSyncAuthority() {
     if (FullSyncRole(gPlayState) == FULLSYNC_OWNER) {
         for (auto& [id, entry] : fullSyncKeese) {
             if (entry.state.phase == 11) PublishKeese(gPlayState, id, entry.state);
+        }
+        for (auto& [key, entry] : fullSyncEnemies) {
+            if (entry.state.phase == FULLSYNC_ENEMY_REMOVED)
+                PublishEnemy(gPlayState, static_cast<u32>(key), static_cast<s16>(key >> 32), entry.state);
         }
     }
 }
@@ -817,4 +823,438 @@ extern "C" void FullSyncKeese_SendContact(PlayState* play, Actor* actor) {
 extern "C" int FullSyncKeese_PopContact(PlayState* play, Actor* actor) {
     return FullSyncKeese_Role(play, actor) == FULLSYNC_OWNER &&
            Anchor::Instance->PopKeeseContact(play, FullSyncMapActor_Id(play, actor));
+}
+
+static bool FullSyncEnemyType(s16 type) {
+    return type == ACTOR_EN_TITE || type == ACTOR_EN_DEKUBABA;
+}
+static uint64_t FullSyncEnemyKey(u32 id, s16 type) {
+    return (static_cast<uint64_t>(static_cast<u16>(type)) << 32) | id;
+}
+
+void Anchor::PublishEnemy(PlayState* play, u32 id, s16 type, const FullSyncEnemyState& s) {
+    if (FullSyncRole(play) != FULLSYNC_OWNER || !id || !FullSyncEnemyType(type)) return;
+    const auto key = FullSyncEnemyKey(id, type);
+    if (fullSyncEnemies.contains(key) || fullSyncEnemies.size() < 512) {
+        auto& entry = fullSyncEnemies[key];
+        entry.state = s;
+        entry.age = 0;
+        if (s.phase == FULLSYNC_ENEMY_REMOVED) {
+            entry.hits = {};
+            entry.contact = 0;
+        }
+    }
+    auto packet = MakeFullSyncPacket("FULLSYNC_ENEMY_STATE");
+    packet["actor"] = id;
+    packet["actorType"] = type;
+    packet["state"] = {
+        { "phase", s.phase },
+        { "health", s.health },
+        { "params", s.params },
+        { "animation", s.animation },
+        { "mode", s.mode },
+        { "limbCount", s.limbCount },
+        { "elementCount", s.elementCount },
+        { "at", s.at },
+        { "ac", s.ac },
+        { "oc", s.oc },
+        { "hard", s.hard },
+        { "colType", s.colType },
+        { "attention", s.attention },
+        { "hostile", s.hostile },
+        { "drawUnculled", s.drawUnculled },
+        { "colorTimer", s.colorTimer },
+        { "colorParams", s.colorParams },
+        { "dropFlag", s.dropFlag },
+        { "bumpMask", s.bumpMask },
+        { "touchMask", s.touchMask },
+        { "ocMask", s.ocMask },
+        { "worldRot", s.worldRot },
+        { "shapeRot", s.shapeRot },
+        { "joints", s.joints },
+        { "spheres", s.spheres },
+        { "custom", s.custom },
+        { "position", s.position },
+        { "focus", s.focus },
+        { "scale", s.scale },
+        { "velocity", s.velocity },
+        { "speed", s.speed },
+        { "gravity", s.gravity },
+        { "yOffset", s.yOffset },
+        { "startFrame", s.startFrame },
+        { "endFrame", s.endFrame },
+        { "frame", s.frame },
+        { "playSpeed", s.playSpeed },
+        { "customFloat", s.customFloat },
+    };
+    SendJsonToRemote(packet);
+}
+
+void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std::string& kind) {
+    if (!FullSyncScopeMatches(payload)) return;
+    u32 id = 0;
+    s16 type = 0;
+    if (!ReadFullSyncNumber(payload.at("actor"), id, 1, 16777216) ||
+        !ReadFullSyncNumber(payload.at("actorType"), type, 0, 511) || !FullSyncEnemyType(type)) return;
+    const auto sender = payload.at("clientId").get<uint64_t>();
+    const auto key = FullSyncEnemyKey(id, type);
+    if (!fullSyncEnemies.contains(key) && fullSyncEnemies.size() >= 512) return;
+    if (kind == "FULLSYNC_ENEMY_HIT" || kind == "FULLSYNC_ENEMY_CONTACT") {
+        if (FullSyncRole(gPlayState) != FULLSYNC_OWNER || sender == ownClientId) return;
+        // Unknown or inactive actor slots cannot create hit queues.
+        if (!fullSyncEnemies.contains(key)) return;
+        auto& entry = fullSyncEnemies.at(key);
+        if (entry.age > 40 || entry.state.health == 0 || entry.state.phase == FULLSYNC_ENEMY_REMOVED) return;
+        if (kind == "FULLSYNC_ENEMY_CONTACT") {
+            if (entry.state.at && payload.at("bounced").is_boolean())
+                entry.contact = payload.at("bounced").get<bool>() ? 2 : 1;
+            return;
+        }
+        FullSyncEnemyHit hit{};
+        if (entry.state.ac && entry.hits.size() < 2 &&
+            ReadFullSyncNumber(payload.at("element"), hit.element, 0, 7) &&
+            hit.element < entry.state.elementCount && (entry.state.bumpMask & (1u << hit.element)) &&
+            ReadFullSyncNumber(payload.at("flags"), hit.flags, 1, 4294967295.0)) {
+            entry.hits.push(hit);
+        }
+        return;
+    }
+    if (FullSyncRole(gPlayState) != FULLSYNC_REPLICA || sender != fullSyncSceneOwner) return;
+    FullSyncEnemyState s{};
+    const auto& state = payload.at("state");
+    if (!ReadFullSyncNumber(state.at("phase"), s.phase, 1, 255)) return;
+    if (!ReadFullSyncNumber(state.at("health"), s.health, 0, 255)) return;
+    if (!ReadFullSyncNumber(state.at("params"), s.params, -32768, 32767)) return;
+    if (!ReadFullSyncNumber(state.at("animation"), s.animation, 0, 31)) return;
+    if (!ReadFullSyncNumber(state.at("mode"), s.mode, 0, 5)) return;
+    if (!ReadFullSyncNumber(state.at("limbCount"), s.limbCount, 1, 32)) return;
+    if (!ReadFullSyncNumber(state.at("elementCount"), s.elementCount, 1, 8)) return;
+    if (!ReadFullSyncNumber(state.at("at"), s.at, 0, 1)) return;
+    if (!ReadFullSyncNumber(state.at("ac"), s.ac, 0, 1)) return;
+    if (!ReadFullSyncNumber(state.at("oc"), s.oc, 0, 1)) return;
+    if (!ReadFullSyncNumber(state.at("hard"), s.hard, 0, 1)) return;
+    if (!ReadFullSyncNumber(state.at("colType"), s.colType, 0, 13)) return;
+    if (!ReadFullSyncNumber(state.at("attention"), s.attention, 0, 1)) return;
+    if (!ReadFullSyncNumber(state.at("hostile"), s.hostile, 0, 1)) return;
+    if (!ReadFullSyncNumber(state.at("drawUnculled"), s.drawUnculled, 0, 1)) return;
+    if (!ReadFullSyncNumber(state.at("colorTimer"), s.colorTimer, 0, 255)) return;
+    if (!ReadFullSyncNumber(state.at("colorParams"), s.colorParams, 0, 65535)) return;
+    if (!ReadFullSyncNumber(state.at("dropFlag"), s.dropFlag, 0, 255)) return;
+    if (!ReadFullSyncNumber(state.at("bumpMask"), s.bumpMask, 0, 255)) return;
+    if (!ReadFullSyncNumber(state.at("touchMask"), s.touchMask, 0, 255)) return;
+    if (!ReadFullSyncNumber(state.at("ocMask"), s.ocMask, 0, 255)) return;
+    if (!ReadFullSyncArray(state.at("worldRot"), s.worldRot, -32768, 32767)) return;
+    if (!ReadFullSyncArray(state.at("shapeRot"), s.shapeRot, -32768, 32767)) return;
+    if (!ReadFullSyncArray(state.at("joints"), s.joints, -32768, 32767)) return;
+    if (!ReadFullSyncArray(state.at("spheres"), s.spheres, -32768, 32767)) return;
+    if (!ReadFullSyncArray(state.at("custom"), s.custom, -32768, 32767)) return;
+    if (!ReadFullSyncArray(state.at("position"), s.position, -100000, 100000)) return;
+    if (!ReadFullSyncArray(state.at("focus"), s.focus, -100000, 100000)) return;
+    if (!ReadFullSyncArray(state.at("scale"), s.scale, 0, 10)) return;
+    if (!ReadFullSyncArray(state.at("velocity"), s.velocity, -1000, 1000)) return;
+    if (!ReadFullSyncNumber(state.at("speed"), s.speed, -1000, 1000)) return;
+    if (!ReadFullSyncNumber(state.at("gravity"), s.gravity, -100, 100)) return;
+    if (!ReadFullSyncNumber(state.at("yOffset"), s.yOffset, -100000, 100000)) return;
+    if (!ReadFullSyncNumber(state.at("startFrame"), s.startFrame, -1, 2000)) return;
+    if (!ReadFullSyncNumber(state.at("endFrame"), s.endFrame, -1, 2000)) return;
+    if (!ReadFullSyncNumber(state.at("frame"), s.frame, -1, 2000)) return;
+    if (!ReadFullSyncNumber(state.at("playSpeed"), s.playSpeed, -20, 20)) return;
+    if (!ReadFullSyncArray(state.at("customFloat"), s.customFloat, -100000, 100000)) return;
+    // Actor adapters impose tighter phase/animation/limb/element bounds.
+    if (s.phase != FULLSYNC_ENEMY_REMOVED &&
+        ((type == ACTOR_EN_TITE && (s.phase > 10 || s.animation > 5 || s.limbCount != 25 || s.elementCount != 1)) ||
+         (type == ACTOR_EN_DEKUBABA && (s.phase > 15 || s.animation > 1 || s.limbCount != 8 || s.elementCount != 7)))) return;
+    for (int i = 0; i < s.elementCount; ++i) {
+        if (s.spheres[i * 4 + 3] < 0 || s.spheres[i * 4 + 3] > 2000) return;
+    }
+    auto& entry = fullSyncEnemies[key];
+    if (entry.state.phase == FULLSYNC_ENEMY_REMOVED && s.phase != FULLSYNC_ENEMY_REMOVED) return;
+    entry.state = s;
+    entry.age = 0;
+}
+
+bool Anchor::ReadEnemy(PlayState* play, u32 id, s16 type, FullSyncEnemyState& state) {
+    const auto key = FullSyncEnemyKey(id, type);
+    if (FullSyncRole(play) != FULLSYNC_REPLICA || !fullSyncEnemies.contains(key)) return false;
+    const auto& entry = fullSyncEnemies.at(key);
+    if (entry.age > 40 && entry.state.phase != FULLSYNC_ENEMY_REMOVED) return false;
+    state = entry.state;
+    return true;
+}
+
+void Anchor::SendEnemyHit(PlayState* play, u32 id, s16 type, int element, u32 flags) {
+    if (FullSyncRole(play) != FULLSYNC_REPLICA || !id || !flags || element < 0 || element >= 8) return;
+    auto packet = MakeFullSyncPacket("FULLSYNC_ENEMY_HIT");
+    packet["actor"] = id;
+    packet["actorType"] = type;
+    packet["element"] = element;
+    packet["flags"] = flags;
+    packet["damage"] = 0; // Authority derives damage/effect from its native table.
+    SendJsonToRemote(packet);
+}
+bool Anchor::PopEnemyHit(PlayState* play, u32 id, s16 type, FullSyncEnemyHit& hit) {
+    const auto key = FullSyncEnemyKey(id, type);
+    if (FullSyncRole(play) != FULLSYNC_OWNER || !fullSyncEnemies.contains(key)) return false;
+    auto& entry = fullSyncEnemies.at(key);
+    if (entry.hits.empty()) return false;
+    hit = entry.hits.front();
+    entry.hits.pop();
+    return true;
+}
+void Anchor::SendEnemyContact(PlayState* play, u32 id, s16 type, bool bounced) {
+    if (FullSyncRole(play) != FULLSYNC_REPLICA || !id) return;
+    auto packet = MakeFullSyncPacket("FULLSYNC_ENEMY_CONTACT");
+    packet["actor"] = id;
+    packet["actorType"] = type;
+    packet["bounced"] = bounced;
+    SendJsonToRemote(packet);
+}
+int Anchor::PopEnemyContact(PlayState* play, u32 id, s16 type) {
+    const auto key = FullSyncEnemyKey(id, type);
+    if (FullSyncRole(play) != FULLSYNC_OWNER || !fullSyncEnemies.contains(key)) return 0;
+    auto& entry = fullSyncEnemies.at(key);
+    int contact = entry.contact;
+    entry.contact = 0;
+    return contact;
+}
+
+extern "C" int FullSyncEnemy_Role(PlayState* play, Actor* actor) {
+    return Anchor::Instance && actor && FullSyncEnemyType(actor->id) &&
+           FullSyncMapActor_Id(play, actor) &&
+           !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)
+        ? Anchor::Instance->FullSyncRole(play) : FULLSYNC_LOCAL;
+}
+extern "C" Actor* FullSyncEnemy_Target(PlayState* play, Actor* actor) {
+    return FullSyncEnemy_Role(play, actor) == FULLSYNC_OWNER
+        ? Anchor::Instance->FullSyncTarget(play, actor) : &GET_PLAYER(play)->actor;
+}
+extern "C" void FullSyncEnemy_UpdateTarget(PlayState* play, Actor* actor) {
+    if (FullSyncEnemy_Role(play, actor) != FULLSYNC_OWNER) return;
+    Actor* target = FullSyncEnemy_Target(play, actor);
+    actor->xzDistToPlayer = Actor_WorldDistXZToActor(actor, target);
+    actor->yawTowardsPlayer = Actor_WorldYawTowardActor(actor, target);
+    actor->yDistToPlayer = target->world.pos.y - actor->world.pos.y;
+    const float dx = target->world.pos.x - actor->world.pos.x;
+    const float dz = target->world.pos.z - actor->world.pos.z;
+    actor->xyzDistToPlayerSq = dx * dx + dz * dz + actor->yDistToPlayer * actor->yDistToPlayer;
+}
+
+extern "C" int FullSyncEnemy_Capture(PlayState* play, Actor* actor, SkelAnime* skel,
+                                     ColliderJntSph* collider, FullSyncEnemyState* s) {
+    if (!s || !skel || !collider || !skel->jointTable || !collider->elements ||
+        skel->limbCount < 1 || skel->limbCount > 32 || collider->count < 1 || collider->count > 8) return false;
+    s->health = actor->colChkInfo.health;
+    s->params = actor->params;
+    s->mode = skel->mode;
+    s->limbCount = skel->limbCount;
+    s->elementCount = collider->count;
+    s->hard = (collider->base.acFlags & AC_HARD) != 0;
+    s->colType = collider->base.colType;
+    s->attention = (actor->flags & ACTOR_FLAG_ATTENTION_ENABLED) != 0;
+    s->hostile = (actor->flags & ACTOR_FLAG_HOSTILE) != 0;
+    s->drawUnculled = (actor->flags & ACTOR_FLAG_DRAW_CULLING_DISABLED) != 0;
+    s->colorTimer = actor->colorFilterTimer;
+    s->colorParams = actor->colorFilterParams;
+    s->dropFlag = actor->dropFlag;
+    // Only enable collisions on replicas that the owner actually submitted.
+    for (int i = 0; i < play->colChkCtx.colATCount; ++i)
+        if (play->colChkCtx.colAT[i] == &collider->base) s->at = 1;
+    for (int i = 0; i < play->colChkCtx.colACCount; ++i)
+        if (play->colChkCtx.colAC[i] == &collider->base) s->ac = 1;
+    for (int i = 0; i < play->colChkCtx.colOCCount; ++i)
+        if (play->colChkCtx.colOC[i] == &collider->base) s->oc = 1;
+    for (int i = 0; i < collider->count; ++i) {
+        auto& elem = collider->elements[i];
+        if (elem.info.bumperFlags & BUMP_ON) s->bumpMask |= 1u << i;
+        if (elem.info.toucherFlags & TOUCH_ON) s->touchMask |= 1u << i;
+        if (elem.info.ocElemFlags & OCELEM_ON) s->ocMask |= 1u << i;
+        s->spheres[4*i] = elem.dim.worldSphere.center.x;
+        s->spheres[4*i+1] = elem.dim.worldSphere.center.y;
+        s->spheres[4*i+2] = elem.dim.worldSphere.center.z;
+        s->spheres[4*i+3] = elem.dim.worldSphere.radius;
+    }
+    s->position[0] = actor->world.pos.x;
+    s->focus[0] = actor->focus.pos.x;
+    s->scale[0] = actor->scale.x;
+    s->velocity[0] = actor->velocity.x;
+    s->worldRot[0] = actor->world.rot.x;
+    s->shapeRot[0] = actor->shape.rot.x;
+    s->position[1] = actor->world.pos.y;
+    s->focus[1] = actor->focus.pos.y;
+    s->scale[1] = actor->scale.y;
+    s->velocity[1] = actor->velocity.y;
+    s->worldRot[1] = actor->world.rot.y;
+    s->shapeRot[1] = actor->shape.rot.y;
+    s->position[2] = actor->world.pos.z;
+    s->focus[2] = actor->focus.pos.z;
+    s->scale[2] = actor->scale.z;
+    s->velocity[2] = actor->velocity.z;
+    s->worldRot[2] = actor->world.rot.z;
+    s->shapeRot[2] = actor->shape.rot.z;
+    for (int i = 0; i < skel->limbCount; ++i) {
+        s->joints[3*i] = skel->jointTable[i].x;
+        s->joints[3*i+1] = skel->jointTable[i].y;
+        s->joints[3*i+2] = skel->jointTable[i].z;
+    }
+    s->speed = actor->speedXZ;
+    s->gravity = actor->gravity;
+    s->yOffset = actor->shape.yOffset;
+    s->startFrame = skel->startFrame;
+    s->endFrame = skel->endFrame;
+    s->frame = skel->curFrame;
+    s->playSpeed = skel->playSpeed;
+    return true;
+}
+
+extern "C" void FullSyncEnemy_Publish(PlayState* play, Actor* actor, const FullSyncEnemyState* s) {
+    if (s && FullSyncEnemy_Role(play, actor) == FULLSYNC_OWNER)
+        Anchor::Instance->PublishEnemy(play, FullSyncMapActor_Id(play, actor), actor->id, *s);
+}
+extern "C" int FullSyncEnemy_Read(PlayState* play, Actor* actor, FullSyncEnemyState* s) {
+    return s && FullSyncEnemy_Role(play, actor) == FULLSYNC_REPLICA &&
+           Anchor::Instance->ReadEnemy(play, FullSyncMapActor_Id(play, actor), actor->id, *s);
+}
+
+extern "C" int FullSyncEnemy_Apply(PlayState* play, Actor* actor, SkelAnime* skel,
+                                   ColliderJntSph* collider, const FullSyncEnemyState* s,
+                                   AnimationHeader* animation) {
+    if (!s || !animation || !skel->jointTable || !collider->elements || s->params != actor->params ||
+        s->limbCount != skel->limbCount || s->elementCount != collider->count) return false;
+    if (skel->animation != animation || skel->mode != s->mode ||
+        skel->startFrame != s->startFrame || skel->endFrame != s->endFrame) {
+        const float last = Animation_GetLastFrame(animation);
+        if (s->startFrame < 0 || s->startFrame > last || s->endFrame < 0 || s->endFrame > last + 1) return false;
+        Animation_Change(skel, animation, s->playSpeed, s->startFrame, s->endFrame, s->mode, 0.0f);
+    }
+    if (s->frame < 0 || s->frame > skel->animLength) return false;
+    actor->colChkInfo.health = s->health;
+    actor->colorFilterTimer = s->colorTimer;
+    actor->colorFilterParams = s->colorParams;
+    actor->dropFlag = s->dropFlag;
+    if (s->attention) actor->flags |= ACTOR_FLAG_ATTENTION_ENABLED;
+    else actor->flags &= ~ACTOR_FLAG_ATTENTION_ENABLED;
+    if (s->hostile) actor->flags |= ACTOR_FLAG_HOSTILE;
+    else actor->flags &= ~ACTOR_FLAG_HOSTILE;
+    if (s->drawUnculled) actor->flags |= ACTOR_FLAG_DRAW_CULLING_DISABLED;
+    else actor->flags &= ~ACTOR_FLAG_DRAW_CULLING_DISABLED;
+    actor->world.pos.x = s->position[0];
+    actor->focus.pos.x = s->focus[0];
+    actor->scale.x = s->scale[0];
+    actor->velocity.x = s->velocity[0];
+    actor->world.rot.x = s->worldRot[0];
+    actor->shape.rot.x = s->shapeRot[0];
+    actor->world.pos.y = s->position[1];
+    actor->focus.pos.y = s->focus[1];
+    actor->scale.y = s->scale[1];
+    actor->velocity.y = s->velocity[1];
+    actor->world.rot.y = s->worldRot[1];
+    actor->shape.rot.y = s->shapeRot[1];
+    actor->world.pos.z = s->position[2];
+    actor->focus.pos.z = s->focus[2];
+    actor->scale.z = s->scale[2];
+    actor->velocity.z = s->velocity[2];
+    actor->world.rot.z = s->worldRot[2];
+    actor->shape.rot.z = s->shapeRot[2];
+    actor->speedXZ = s->speed;
+    actor->gravity = s->gravity;
+    actor->shape.yOffset = s->yOffset;
+    skel->curFrame = s->frame;
+    skel->playSpeed = s->playSpeed;
+    for (int i = 0; i < skel->limbCount; ++i) {
+        skel->jointTable[i].x = s->joints[3*i];
+        skel->jointTable[i].y = s->joints[3*i+1];
+        skel->jointTable[i].z = s->joints[3*i+2];
+    }
+    collider->base.colType = s->colType;
+    if (s->hard) collider->base.acFlags |= AC_HARD;
+    else collider->base.acFlags &= ~AC_HARD;
+    if (s->ac) collider->base.acFlags |= AC_ON;
+    else collider->base.acFlags &= ~AC_ON;
+    for (int i = 0; i < collider->count; ++i) {
+        auto& elem = collider->elements[i];
+        elem.info.bumperFlags = (elem.info.bumperFlags & ~BUMP_ON) | ((s->bumpMask & (1u << i)) ? BUMP_ON : 0);
+        elem.info.toucherFlags = (elem.info.toucherFlags & ~TOUCH_ON) | ((s->touchMask & (1u << i)) ? TOUCH_ON : 0);
+        elem.info.ocElemFlags = (elem.info.ocElemFlags & ~OCELEM_ON) | ((s->ocMask & (1u << i)) ? OCELEM_ON : 0);
+        elem.dim.worldSphere.center.x = s->spheres[4*i];
+        elem.dim.worldSphere.center.y = s->spheres[4*i+1];
+        elem.dim.worldSphere.center.z = s->spheres[4*i+2];
+        elem.dim.worldSphere.radius = s->spheres[4*i+3];
+    }
+    return true;
+}
+
+extern "C" void FullSyncEnemy_ForwardCollisions(PlayState* play, Actor* actor, ColliderJntSph* collider) {
+    if (FullSyncEnemy_Role(play, actor) != FULLSYNC_REPLICA) return;
+    if (collider->base.acFlags & AC_HIT) {
+        for (int i = 0; i < collider->count; ++i) {
+            auto& info = collider->elements[i].info;
+            if ((info.bumperFlags & BUMP_HIT) && info.acHitInfo && info.acHitInfo->toucher.dmgFlags) {
+                Anchor::Instance->SendEnemyHit(play, FullSyncMapActor_Id(play, actor), actor->id, i,
+                                               info.acHitInfo->toucher.dmgFlags);
+                break;
+            }
+        }
+    }
+    if (collider->base.atFlags & (AT_HIT | AT_BOUNCED))
+        Anchor::Instance->SendEnemyContact(play, FullSyncMapActor_Id(play, actor), actor->id,
+                                           (collider->base.atFlags & AT_BOUNCED) != 0);
+    // Clear even when a later snapshot is missing; replicas never consume their own hit.
+    collider->base.acFlags &= ~AC_HIT;
+    collider->base.atFlags &= ~(AT_HIT | AT_BOUNCED);
+    for (int i = 0; i < collider->count; ++i) {
+        auto& info = collider->elements[i].info;
+        info.bumperFlags &= ~BUMP_HIT;
+        info.acHitInfo = nullptr;
+        info.acHit = nullptr;
+    }
+}
+
+extern "C" void FullSyncEnemy_RegisterColliders(PlayState* play, ColliderJntSph* collider,
+                                                const FullSyncEnemyState* s) {
+    if (s->at && s->health) CollisionCheck_SetAT(play, &play->colChkCtx, &collider->base);
+    if (s->ac && s->health) CollisionCheck_SetAC(play, &play->colChkCtx, &collider->base);
+    if (s->oc) CollisionCheck_SetOC(play, &play->colChkCtx, &collider->base);
+}
+
+extern "C" int FullSyncEnemy_InjectHit(PlayState* play, Actor* actor, ColliderJntSph* collider,
+                                       ColliderInfo* synthetic) {
+    if (!synthetic || FullSyncEnemy_Role(play, actor) != FULLSYNC_OWNER) return false;
+    FullSyncEnemyHit hit{};
+    if (!Anchor::Instance->PopEnemyHit(play, FullSyncMapActor_Id(play, actor), actor->id, hit)) return false;
+    // Local collisions win the frame. Do not override an existing hit or
+    // inject through a currently disabled or incompatible native hitbox.
+    if (!actor->colChkInfo.health || !actor->colChkInfo.damageTable ||
+        !(collider->base.acFlags & AC_ON) || (collider->base.acFlags & AC_HIT) ||
+        hit.element < 0 || hit.element >= collider->count) return false;
+    auto& info = collider->elements[hit.element].info;
+    if (!(info.bumperFlags & BUMP_ON) || !(info.bumper.dmgFlags & hit.flags)) return false;
+    int index = 0;
+    for (u32 flags = hit.flags; flags > 1 && index < 31; flags >>= 1) ++index;
+    const auto entry = actor->colChkInfo.damageTable->table[index];
+    *synthetic = {};
+    synthetic->toucher.dmgFlags = hit.flags;
+    synthetic->toucher.damage = entry & 0xF;
+    actor->colChkInfo.damage = (collider->base.acFlags & AC_HARD) ? 0 : entry & 0xF;
+    actor->colChkInfo.damageEffect = (entry >> 4) & 0xF;
+    collider->base.acFlags |= AC_HIT;
+    info.bumperFlags |= BUMP_HIT;
+    info.acHitInfo = synthetic;
+    // No synthetic actor pointer: the supported native damage routines only
+    // read the toucher flags and damage. Clear this stack reference immediately
+    // after running the native damage routine.
+    return true;
+}
+extern "C" void FullSyncEnemy_ClearInjectedHit(ColliderJntSph* collider, ColliderInfo* synthetic) {
+    for (int i = 0; i < collider->count; ++i) {
+        auto& info = collider->elements[i].info;
+        if (info.acHitInfo == synthetic) {
+            info.acHitInfo = nullptr;
+            info.bumperFlags &= ~BUMP_HIT;
+        }
+    }
+    collider->base.acFlags &= ~AC_HIT;
+}
+extern "C" int FullSyncEnemy_PopContact(PlayState* play, Actor* actor) {
+    return FullSyncEnemy_Role(play, actor) == FULLSYNC_OWNER
+        ? Anchor::Instance->PopEnemyContact(play, FullSyncMapActor_Id(play, actor), actor->id) : 0;
 }
