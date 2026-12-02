@@ -1,4 +1,5 @@
 #include "z_en_goma.h"
+#include "soh/Network/Anchor/FullSyncGohma.h"
 #include "objects/gameplay_dangeon_keep/gameplay_dangeon_keep.h"
 #include "objects/object_gol/object_gol.h"
 #include "overlays/actors/ovl_Boss_Goma/z_boss_goma.h"
@@ -614,71 +615,72 @@ void EnGoma_LookAtPlayer(EnGoma* this, PlayState* play) {
     Math_ApproachS(&this->eyePitch, eyePitch, 3, 2000);
 }
 
-void EnGoma_UpdateHit(EnGoma* this, PlayState* play) {
+static int EnGoma_FullSyncChild(EnGoma* this) {
+    return this->actor.params >= 0 && this->actor.params < 3 && this->actor.parent != NULL &&
+           this->actor.parent->id == ACTOR_BOSS_GOMA;
+}
+
+static void EnGoma_ApplyHitFlags(EnGoma* this, PlayState* play, u32 dmgFlags) {
     static Vec3f sShieldKnockbackVel = { 0.0f, 0.0f, 20.0f };
     Player* player = GET_PLAYER(play);
+    u8 swordDamage;
+    if (this->hurtTimer != 0 || (s8)this->actor.colChkInfo.health <= 0) return;
+    if (this->gomaType == ENGOMA_NORMAL) {
+        if (dmgFlags & 0x100000) {
+            if (this->actionFunc == EnGoma_Jump) {
+                EnGoma_SetupLand(this);
+                this->actor.velocity.y = 0.0f;
+                this->actor.speedXZ = -5.0f;
+            } else {
+                Matrix_RotateY(player->actor.shape.rot.y / (f32)0x8000 * M_PI, MTXMODE_NEW);
+                Matrix_MultVec3f(&sShieldKnockbackVel, &this->shieldKnockbackVel);
+                this->invincibilityTimer = 5;
+            }
+        } else if (dmgFlags & 1) {
+            if (this->actionFunc != EnGoma_Stunned) {
+                EnGoma_SetupStunned(this, play);
+                this->hurtTimer = 8;
+            }
+        } else {
+            swordDamage = CollisionCheck_GetSwordDamage(dmgFlags, play);
+            if (swordDamage) EffectSsSibuki_SpawnBurst(play, &this->actor.focus.pos);
+            else swordDamage = 1;
+            this->actor.colChkInfo.health = swordDamage >= this->actor.colChkInfo.health
+                ? 0 : this->actor.colChkInfo.health - swordDamage;
+            EnGoma_SetupHurt(this, play);
+            Actor_SetColorFilter(&this->actor, 0x4000, 255, 0, 5);
+            this->hurtTimer = 13;
+        }
+    } else {
+        if (EnGoma_FullSyncChild(this)) {
+            BossGoma* parent = (BossGoma*)this->actor.parent;
+            parent->childrenGohmaState[this->actor.params] = -1;
+        }
+        EnGoma_SpawnHatchDebris(this, play);
+        Actor_Kill(&this->actor);
+        GameInteractor_ExecuteOnEnemyDefeat(&this->actor);
+    }
+}
 
+void EnGoma_UpdateHit(EnGoma* this, PlayState* play) {
+    u32 remoteFlags = 0;
+    int remoteHit = EnGoma_FullSyncChild(this) && FullSyncLarva_PopHit(play, this->actor.params, &remoteFlags);
     if (this->hurtTimer != 0) {
         this->hurtTimer--;
-    } else {
-        ColliderInfo* acHitInfo;
-        u8 swordDamage;
-
-        if ((this->colCyl1.base.atFlags & 2) && this->actionFunc == EnGoma_Jump) {
-            EnGoma_SetupLand(this);
-            this->actor.speedXZ = 0.0f;
-            this->actor.velocity.y = 0.0f;
-        }
-
-        if ((this->colCyl2.base.acFlags & AC_HIT) && (s8)this->actor.colChkInfo.health > 0) {
-            acHitInfo = this->colCyl2.info.acHitInfo;
-            this->colCyl2.base.acFlags &= ~AC_HIT;
-
-            if (this->gomaType == ENGOMA_NORMAL) {
-                u32 dmgFlags = acHitInfo->toucher.dmgFlags;
-
-                if (dmgFlags & 0x100000) {
-                    if (this->actionFunc == EnGoma_Jump) {
-                        EnGoma_SetupLand(this);
-                        this->actor.velocity.y = 0.0f;
-                        this->actor.speedXZ = -5.0f;
-                    } else {
-                        Matrix_RotateY(player->actor.shape.rot.y / (f32)0x8000 * M_PI, MTXMODE_NEW);
-                        Matrix_MultVec3f(&sShieldKnockbackVel, &this->shieldKnockbackVel);
-                        this->invincibilityTimer = 5;
-                    }
-                } else if (dmgFlags & 1) { // stun
-                    if (this->actionFunc != EnGoma_Stunned) {
-                        EnGoma_SetupStunned(this, play);
-                        this->hurtTimer = 8;
-                    }
-                } else {
-                    swordDamage = CollisionCheck_GetSwordDamage(dmgFlags, play);
-
-                    if (swordDamage) {
-                        EffectSsSibuki_SpawnBurst(play, &this->actor.focus.pos);
-                    } else {
-                        swordDamage = 1;
-                    }
-
-                    this->actor.colChkInfo.health -= swordDamage;
-                    EnGoma_SetupHurt(this, play);
-                    Actor_SetColorFilter(&this->actor, 0x4000, 255, 0, 5);
-                    this->hurtTimer = 13;
-                }
-            } else {
-                // die if still an egg
-                if (this->actor.params <= 5) { //! BossGoma only has 3 children
-                    BossGoma* parent = (BossGoma*)this->actor.parent;
-
-                    parent->childrenGohmaState[this->actor.params] = -1;
-                }
-
-                EnGoma_SpawnHatchDebris(this, play);
-                Actor_Kill(&this->actor);
-                GameInteractor_ExecuteOnEnemyDefeat(&this->actor);
-            }
-        }
+        return;
+    }
+    if ((this->colCyl1.base.atFlags & 2) && this->actionFunc == EnGoma_Jump) {
+        EnGoma_SetupLand(this);
+        this->actor.speedXZ = 0.0f;
+        this->actor.velocity.y = 0.0f;
+    }
+    if ((this->colCyl2.base.acFlags & AC_HIT) && (s8)this->actor.colChkInfo.health > 0) {
+        ColliderInfo* acHitInfo = this->colCyl2.info.acHitInfo;
+        this->colCyl2.base.acFlags &= ~AC_HIT;
+        if (acHitInfo != NULL) EnGoma_ApplyHitFlags(this, play, acHitInfo->toucher.dmgFlags);
+    }
+    if (remoteHit && this->actor.update != NULL && this->invincibilityTimer == 0) {
+        EnGoma_ApplyHitFlags(this, play, remoteFlags);
     }
 }
 
@@ -708,10 +710,171 @@ void EnGoma_SetFloorRot(EnGoma* this) {
     }
 }
 
+
+static s16 EnGoma_FullSyncPhase(EnGoma* this) {
+    if (this->actionFunc == EnGoma_Flee) return 1;
+    if (this->actionFunc == EnGoma_EggFallToGround) return 2;
+    if (this->actionFunc == EnGoma_Egg) return 3;
+    if (this->actionFunc == EnGoma_Hatch) return 4;
+    if (this->actionFunc == EnGoma_Hurt) return 5;
+    if (this->actionFunc == EnGoma_Die) return 6;
+    if (this->actionFunc == EnGoma_Dead) return 7;
+    if (this->actionFunc == EnGoma_PrepareJump) return 8;
+    if (this->actionFunc == EnGoma_Land) return 9;
+    if (this->actionFunc == EnGoma_Jump) return 10;
+    if (this->actionFunc == EnGoma_Stand) return 11;
+    if (this->actionFunc == EnGoma_ChasePlayer) return 12;
+    if (this->actionFunc == EnGoma_Stunned) return 13;
+    return 0;
+}
+
+static void EnGoma_FullSyncPublish(EnGoma* this, PlayState* play) {
+    FullSyncLarvaState s = { 0 };
+    s.phase = EnGoma_FullSyncPhase(this);
+    if (!s.phase || !this->actor.update) return;
+    s.health = (s8)this->actor.colChkInfo.health > 0 ? this->actor.colChkInfo.health : 0;
+    s.gomaType = this->gomaType;
+    s.hatchState = this->hatchState;
+    s.eggTimer = this->eggTimer;
+    s.hurtTimer = this->hurtTimer;
+    s.visualState = this->visualState;
+    s.invincibilityTimer = this->invincibilityTimer;
+    s.actionTimer = this->actionTimer;
+    s.stunTimer = this->stunTimer;
+    s.eyePitch = this->eyePitch;
+    s.eyeYaw = this->eyeYaw;
+    s.slopePitch = this->slopePitch;
+    s.slopeRoll = this->slopeRoll;
+    s.eggScale = this->eggScale;
+    s.eggPitch = this->eggPitch;
+    s.eggSquishAngle = this->eggSquishAngle;
+    s.eggSquishAccel = this->eggSquishAccel;
+    s.eggSquishAmount = this->eggSquishAmount;
+    s.eggYOffset = this->eggYOffset;
+    for (int i = 0; i < 3; i++) s.eyeEnvColor[i] = this->eyeEnvColor[i];
+    s.position[0] = this->actor.world.pos.x;
+    s.scale[0] = this->actor.scale.x;
+    s.worldRot[0] = this->actor.world.rot.x;
+    s.shapeRot[0] = this->actor.shape.rot.x;
+    s.shieldKnockback[0] = this->shieldKnockbackVel.x;
+    s.position[1] = this->actor.world.pos.y;
+    s.scale[1] = this->actor.scale.y;
+    s.worldRot[1] = this->actor.world.rot.y;
+    s.shapeRot[1] = this->actor.shape.rot.y;
+    s.shieldKnockback[1] = this->shieldKnockbackVel.y;
+    s.position[2] = this->actor.world.pos.z;
+    s.scale[2] = this->actor.scale.z;
+    s.worldRot[2] = this->actor.world.rot.z;
+    s.shapeRot[2] = this->actor.shape.rot.z;
+    s.shieldKnockback[2] = this->shieldKnockbackVel.z;
+    s.speedXZ = this->actor.speedXZ;
+    s.velocityY = this->actor.velocity.y;
+    s.gravity = this->actor.gravity;
+    s.animationFrame = this->skelanime.curFrame;
+    s.animationSpeed = this->skelanime.playSpeed;
+    for (int i = 0; i < GOMA_LIMB_MAX; i++) {
+        s.joints[3 * i] = this->jointTable[i].x;
+        s.joints[3 * i + 1] = this->jointTable[i].y;
+        s.joints[3 * i + 2] = this->jointTable[i].z;
+    }
+    FullSyncLarva_Publish(play, this->actor.params, &s);
+}
+
+static int EnGoma_FullSyncReplica(EnGoma* this, PlayState* play) {
+    FullSyncLarvaState s;
+    if (!FullSyncLarva_Read(play, this->actor.params, &s)) return false;
+
+    if (this->colCyl2.base.acFlags & AC_HIT) {
+        ColliderInfo* hit = this->colCyl2.info.acHitInfo;
+        this->colCyl2.base.acFlags &= ~AC_HIT;
+        if (hit != NULL && s.health > 0 && s.hurtTimer == 0 && s.invincibilityTimer == 0) {
+            FullSyncLarva_SendHit(play, this->actor.params, hit->toucher.dmgFlags);
+        }
+    }
+    this->actor.colChkInfo.health = s.health;
+    if (EnGoma_FullSyncPhase(this) != s.phase) {
+        switch (s.phase) {
+            case 1: EnGoma_SetupFlee(this); break;
+            case 2: this->actionFunc = EnGoma_EggFallToGround; break;
+            case 3: this->actionFunc = EnGoma_Egg; break;
+            case 4: EnGoma_SetupHatch(this, play); break;
+            case 5: EnGoma_SetupHurt(this, play); break;
+            case 6: EnGoma_SetupDie(this); break;
+            case 7: EnGoma_SetupDead(this); break;
+            case 8: EnGoma_SetupPrepareJump(this); break;
+            case 9: EnGoma_SetupLand(this); break;
+            case 10: EnGoma_SetupJump(this); break;
+            case 11: EnGoma_SetupStand(this); break;
+            case 12: EnGoma_SetupChasePlayer(this); break;
+            case 13: EnGoma_SetupStunned(this, play); break;
+            default: return false;
+        }
+    }
+    this->gomaType = s.gomaType;
+    this->hatchState = s.hatchState;
+    this->eggTimer = s.eggTimer;
+    this->hurtTimer = s.hurtTimer;
+    this->visualState = s.visualState;
+    this->invincibilityTimer = s.invincibilityTimer;
+    this->actionTimer = s.actionTimer;
+    this->stunTimer = s.stunTimer;
+    this->eyePitch = s.eyePitch;
+    this->eyeYaw = s.eyeYaw;
+    this->slopePitch = s.slopePitch;
+    this->slopeRoll = s.slopeRoll;
+    this->eggScale = s.eggScale;
+    this->eggPitch = s.eggPitch;
+    this->eggSquishAngle = s.eggSquishAngle;
+    this->eggSquishAccel = s.eggSquishAccel;
+    this->eggSquishAmount = s.eggSquishAmount;
+    this->eggYOffset = s.eggYOffset;
+    for (int i = 0; i < 3; i++) this->eyeEnvColor[i] = s.eyeEnvColor[i];
+    this->actor.world.pos.x = s.position[0];
+    this->actor.scale.x = s.scale[0];
+    this->actor.world.rot.x = s.worldRot[0];
+    this->actor.shape.rot.x = s.shapeRot[0];
+    this->shieldKnockbackVel.x = s.shieldKnockback[0];
+    this->actor.world.pos.y = s.position[1];
+    this->actor.scale.y = s.scale[1];
+    this->actor.world.rot.y = s.worldRot[1];
+    this->actor.shape.rot.y = s.shapeRot[1];
+    this->shieldKnockbackVel.y = s.shieldKnockback[1];
+    this->actor.world.pos.z = s.position[2];
+    this->actor.scale.z = s.scale[2];
+    this->actor.world.rot.z = s.worldRot[2];
+    this->actor.shape.rot.z = s.shapeRot[2];
+    this->shieldKnockbackVel.z = s.shieldKnockback[2];
+    this->actor.speedXZ = s.speedXZ;
+    this->actor.velocity.y = s.velocityY;
+    this->actor.gravity = s.gravity;
+    this->skelanime.curFrame = s.animationFrame;
+    this->skelanime.playSpeed = s.animationSpeed;
+    for (int i = 0; i < GOMA_LIMB_MAX; i++) {
+        this->jointTable[i].x = s.joints[3 * i];
+        this->jointTable[i].y = s.joints[3 * i + 1];
+        this->jointTable[i].z = s.joints[3 * i + 2];
+    }
+    Actor_SetFocus(&this->actor, 20.0f);
+    if (s.invincibilityTimer == 0 && s.health > 0) {
+        Player* player = GET_PLAYER(play);
+        this->colCyl2.dim.radius = player->meleeWeaponState ? 35 : 15;
+        this->colCyl2.dim.height = player->meleeWeaponState ? 35 : 30;
+        this->colCyl2.dim.yShift = player->meleeWeaponState ? 0 : 10;
+        Collider_UpdateCylinder(&this->actor, &this->colCyl1);
+        Collider_UpdateCylinder(&this->actor, &this->colCyl2);
+        CollisionCheck_SetOC(play, &play->colChkCtx, &this->colCyl1.base);
+        CollisionCheck_SetAC(play, &play->colChkCtx, &this->colCyl2.base);
+        CollisionCheck_SetAT(play, &play->colChkCtx, &this->colCyl1.base);
+    }
+    return true;
+}
+
 void EnGoma_Update(Actor* thisx, PlayState* play) {
     EnGoma* this = (EnGoma*)thisx;
     s32 pad;
     Player* player = GET_PLAYER(play);
+    int fullSyncRole = EnGoma_FullSyncChild(this) ? FullSyncGohma_Role(play) : FULLSYNC_LOCAL;
+    if (fullSyncRole == FULLSYNC_REPLICA && EnGoma_FullSyncReplica(this, play)) return;
 
     if (this->actionTimer != 0) {
         this->actionTimer--;
@@ -755,6 +918,9 @@ void EnGoma_Update(Actor* thisx, PlayState* play) {
             CollisionCheck_SetAC(play, &play->colChkCtx, &this->colCyl2.base);
             CollisionCheck_SetAT(play, &play->colChkCtx, &this->colCyl1.base);
         }
+    }
+    if (fullSyncRole == FULLSYNC_OWNER && (this->eggTimer % 2 == 0)) {
+        EnGoma_FullSyncPublish(this, play);
     }
 }
 

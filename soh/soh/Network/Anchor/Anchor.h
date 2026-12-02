@@ -86,6 +86,11 @@ class Anchor : public Network {
     uint32_t fullSyncSeed = 0;
     FullSyncGohmaState fullSyncGohmaSnapshot{};
     std::queue<u32> fullSyncGohmaHits;
+    FullSyncLarvaState fullSyncLarvae[3]{};
+    uint32_t fullSyncLarvaAges[3]{1000, 1000, 1000};
+    std::queue<u32> fullSyncLarvaHits[3];
+    void ResetFullSyncCombat();
+    void HandlePacket_FullSyncLarva(const nlohmann::json& payload, bool hit);
     void ResetFullSync();
     bool FullSyncScopeMatches(const nlohmann::json& payload);
     nlohmann::json MakeFullSyncPacket(const char* kind);
@@ -135,6 +140,10 @@ class Anchor : public Network {
     bool ReadGohma(PlayState* play, FullSyncGohmaState& state);
     void SendGohmaHit(PlayState* play, u32 flags);
     bool PopGohmaHit(PlayState* play, u32& flags);
+    void PublishLarva(PlayState* play, int child, const FullSyncLarvaState& state);
+    bool ReadLarva(PlayState* play, int child, FullSyncLarvaState& state);
+    void SendLarvaHit(PlayState* play, int child, u32 flags);
+    bool PopLarvaHit(PlayState* play, int child, u32& flags);
     inline static const std::string clientVersion = (char*)gGitCommitHash;
 
     // Packet types //

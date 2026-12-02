@@ -44,6 +44,41 @@ typedef struct {
     f32 eyeEnvColor[3];
 } FullSyncGohmaState;
 
+typedef struct {
+    s16 phase;
+    s16 health;
+    s16 gomaType;
+    s16 hatchState;
+    s16 eggTimer;
+    s16 hurtTimer;
+    s16 visualState;
+    s16 invincibilityTimer;
+    s16 actionTimer;
+    s16 stunTimer;
+    s16 eyePitch;
+    s16 eyeYaw;
+    s16 slopePitch;
+    s16 slopeRoll;
+    s16 worldRot[3];
+    s16 shapeRot[3];
+    s16 joints[72];
+    f32 position[3];
+    f32 scale[3];
+    f32 speedXZ;
+    f32 velocityY;
+    f32 gravity;
+    f32 animationFrame;
+    f32 animationSpeed;
+    f32 eggScale;
+    f32 eggPitch;
+    f32 eggSquishAngle;
+    f32 eggSquishAccel;
+    f32 eggSquishAmount;
+    f32 eggYOffset;
+    f32 eyeEnvColor[3];
+    f32 shieldKnockback[3];
+} FullSyncLarvaState;
+
 enum { FULLSYNC_LOCAL = 0, FULLSYNC_OWNER = 1, FULLSYNC_REPLICA = 2 };
 
 int FullSyncGohma_Role(PlayState* play);
@@ -51,6 +86,10 @@ void FullSyncGohma_Publish(PlayState* play, const FullSyncGohmaState* state);
 int FullSyncGohma_Read(PlayState* play, FullSyncGohmaState* state);
 void FullSyncGohma_SendHit(PlayState* play, u32 flags);
 int FullSyncGohma_PopHit(PlayState* play, u32* flags);
+void FullSyncLarva_Publish(PlayState* play, int child, const FullSyncLarvaState* state);
+int FullSyncLarva_Read(PlayState* play, int child, FullSyncLarvaState* state);
+void FullSyncLarva_SendHit(PlayState* play, int child, u32 flags);
+int FullSyncLarva_PopHit(PlayState* play, int child, u32* flags);
 
 #ifdef __cplusplus
 }

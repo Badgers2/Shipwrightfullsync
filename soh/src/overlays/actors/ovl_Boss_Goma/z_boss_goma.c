@@ -1986,6 +1986,34 @@ static void BossGoma_FullSyncPublish(BossGoma* this, PlayState* play) {
     FullSyncGohma_Publish(play, &s);
 }
 
+// Children are identified by the boss's three explicit child slots, not
+// by process-local actor pointers or spawn order.
+static void BossGoma_FullSyncChildren(BossGoma* this, PlayState* play, const FullSyncGohmaState* s) {
+    Actor* children[3] = { NULL, NULL, NULL };
+    Actor* actor = play->actorCtx.actorLists[ACTORCAT_ENEMY].head;
+    while (actor != NULL) {
+        if (actor->id == ACTOR_EN_GOMA && actor->parent == &this->actor &&
+            actor->params >= 0 && actor->params < 3 && actor->update != NULL) {
+            children[actor->params] = actor;
+        }
+        actor = actor->next;
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (s->childrenGohmaState[i] != 1 || s->phase == 17) {
+            if (children[i] != NULL) Actor_Kill(children[i]);
+            continue;
+        }
+        if (children[i] == NULL) {
+            FullSyncLarvaState child;
+            if (FullSyncLarva_Read(play, i, &child)) {
+                Actor_SpawnAsChild(&play->actorCtx, &this->actor, play, ACTOR_EN_GOMA,
+                                   child.position[0], child.position[1], child.position[2],
+                                   child.worldRot[0], child.worldRot[1], child.worldRot[2], i);
+            }
+        }
+    }
+}
+
 // Followers preserve local collision checks and player damage. Only the owner
 // advances Gohma AI; followers apply explicit animation/phase/transform data.
 static int BossGoma_FullSyncReplica(BossGoma* this, PlayState* play) {
@@ -2012,6 +2040,7 @@ static int BossGoma_FullSyncReplica(BossGoma* this, PlayState* play) {
     this->actor.shape.rot.y = s.shapeRot[1];
     this->actor.shape.rot.z = s.shapeRot[2];
     this->actor.colChkInfo.health = s.health;
+    BossGoma_FullSyncChildren(this, play, &s);
 
     if (s.phase == 17) {
         // Do not copy subcamera IDs or defeat timers. Run the local script once

@@ -134,6 +134,8 @@ void Anchor::ProcessIncomingPacketQueue() {
                 HandlePacket_FullSyncAuthority(payload);
             else if (packetType == "FULLSYNC_GOHMA_STATE" || packetType == "FULLSYNC_GOHMA_HIT")
                 HandlePacket_FullSyncGohma(payload, packetType == "FULLSYNC_GOHMA_HIT");
+            else if (packetType == "FULLSYNC_LARVA_STATE" || packetType == "FULLSYNC_LARVA_HIT")
+                HandlePacket_FullSyncLarva(payload, packetType == "FULLSYNC_LARVA_HIT");
             else if (packetType == ALL_CLIENT_STATE)
                 HandlePacket_AllClientState(payload);
             else if (packetType == DAMAGE_PLAYER)
@@ -266,7 +268,16 @@ void Anchor::ResetFullSync() {
     fullSyncScene = -1;
     fullSyncRoom = -1;
     fullSyncSeed = 0;
+    ResetFullSyncCombat();
+}
+
+void Anchor::ResetFullSyncCombat() {
+    fullSyncGohmaAge = 1000;
     fullSyncGohmaHits = {};
+    for (int i = 0; i < 3; ++i) {
+        fullSyncLarvaAges[i] = 1000;
+        fullSyncLarvaHits[i] = {};
+    }
 }
 
 void Anchor::PollFullSyncAuthority() {
@@ -282,6 +293,7 @@ void Anchor::PollFullSyncAuthority() {
     }
     if (fullSyncLeaseAge < 1000) ++fullSyncLeaseAge;
     if (fullSyncGohmaAge < 1000) ++fullSyncGohmaAge;
+    for (auto& age : fullSyncLarvaAges) if (age < 1000) ++age;
     if (++fullSyncPollFrames < 20) return;
     fullSyncPollFrames = 0;
     SendPacket_UpdateClientState();
@@ -299,8 +311,7 @@ void Anchor::HandlePacket_FullSyncAuthority(const nlohmann::json& payload) {
     const auto owner = payload.at("owner").get<uint64_t>();
     const auto epoch = payload.at("epoch").get<uint64_t>();
     if (owner != fullSyncSceneOwner || epoch != fullSyncSceneEpoch) {
-        fullSyncGohmaAge = 1000;
-        fullSyncGohmaHits = {};
+        ResetFullSyncCombat();
     }
     fullSyncScene = gPlayState->sceneNum;
     fullSyncRoom = gPlayState->roomCtx.curRoom.num;
@@ -479,4 +490,134 @@ extern "C" void FullSyncGohma_SendHit(PlayState* play, u32 flags) {
 }
 extern "C" int FullSyncGohma_PopHit(PlayState* play, u32* flags) {
     return Anchor::Instance && flags && Anchor::Instance->PopGohmaHit(play, *flags);
+}
+
+void Anchor::PublishLarva(PlayState* play, int child, const FullSyncLarvaState& s) {
+    if (FullSyncRole(play) != FULLSYNC_OWNER || child < 0 || child >= 3) return;
+    auto packet = MakeFullSyncPacket("FULLSYNC_LARVA_STATE");
+    packet["child"] = child;
+    packet["state"] = {
+        { "phase", s.phase },
+        { "health", s.health },
+        { "gomaType", s.gomaType },
+        { "hatchState", s.hatchState },
+        { "eggTimer", s.eggTimer },
+        { "hurtTimer", s.hurtTimer },
+        { "visualState", s.visualState },
+        { "invincibilityTimer", s.invincibilityTimer },
+        { "actionTimer", s.actionTimer },
+        { "stunTimer", s.stunTimer },
+        { "eyePitch", s.eyePitch },
+        { "eyeYaw", s.eyeYaw },
+        { "slopePitch", s.slopePitch },
+        { "slopeRoll", s.slopeRoll },
+        { "worldRot", s.worldRot },
+        { "shapeRot", s.shapeRot },
+        { "joints", s.joints },
+        { "position", s.position },
+        { "scale", s.scale },
+        { "speedXZ", s.speedXZ },
+        { "velocityY", s.velocityY },
+        { "gravity", s.gravity },
+        { "animationFrame", s.animationFrame },
+        { "animationSpeed", s.animationSpeed },
+        { "eggScale", s.eggScale },
+        { "eggPitch", s.eggPitch },
+        { "eggSquishAngle", s.eggSquishAngle },
+        { "eggSquishAccel", s.eggSquishAccel },
+        { "eggSquishAmount", s.eggSquishAmount },
+        { "eggYOffset", s.eggYOffset },
+        { "eyeEnvColor", s.eyeEnvColor },
+        { "shieldKnockback", s.shieldKnockback },
+    };
+    SendJsonToRemote(packet);
+}
+
+void Anchor::HandlePacket_FullSyncLarva(const nlohmann::json& payload, bool hit) {
+    if (!FullSyncScopeMatches(payload)) return;
+    int child = 0;
+    if (!ReadFullSyncNumber(payload.at("child"), child, 0, 2)) return;
+    const auto sender = payload.at("clientId").get<uint64_t>();
+    if (hit) {
+        if (FullSyncRole(gPlayState) != FULLSYNC_OWNER || sender == ownClientId ||
+            fullSyncLarvaHits[child].size() >= 8) return;
+        u32 flags = 0;
+        if (ReadFullSyncNumber(payload.at("flags"), flags, 1, 4294967295.0)) fullSyncLarvaHits[child].push(flags);
+        return;
+    }
+    if (FullSyncRole(gPlayState) != FULLSYNC_REPLICA || sender != fullSyncSceneOwner) return;
+    FullSyncLarvaState s{};
+    const auto& state = payload.at("state");
+    if (!ReadFullSyncNumber(state.at("phase"), s.phase, 1, 13)) return;
+    if (!ReadFullSyncNumber(state.at("health"), s.health, 0, 127)) return;
+    if (!ReadFullSyncNumber(state.at("gomaType"), s.gomaType, 0, 1)) return;
+    if (!ReadFullSyncNumber(state.at("hatchState"), s.hatchState, 0, 3)) return;
+    if (!ReadFullSyncNumber(state.at("eggTimer"), s.eggTimer, -32768, 32767)) return;
+    if (!ReadFullSyncNumber(state.at("hurtTimer"), s.hurtTimer, 0, 1500)) return;
+    if (!ReadFullSyncNumber(state.at("visualState"), s.visualState, 0, 2)) return;
+    if (!ReadFullSyncNumber(state.at("invincibilityTimer"), s.invincibilityTimer, 0, 1500)) return;
+    if (!ReadFullSyncNumber(state.at("actionTimer"), s.actionTimer, 0, 1500)) return;
+    if (!ReadFullSyncNumber(state.at("stunTimer"), s.stunTimer, 0, 1500)) return;
+    if (!ReadFullSyncNumber(state.at("eyePitch"), s.eyePitch, -32768, 32767)) return;
+    if (!ReadFullSyncNumber(state.at("eyeYaw"), s.eyeYaw, -32768, 32767)) return;
+    if (!ReadFullSyncNumber(state.at("slopePitch"), s.slopePitch, -32768, 32767)) return;
+    if (!ReadFullSyncNumber(state.at("slopeRoll"), s.slopeRoll, -32768, 32767)) return;
+    if (!ReadFullSyncArray(state.at("worldRot"), s.worldRot, -32768, 32767)) return;
+    if (!ReadFullSyncArray(state.at("shapeRot"), s.shapeRot, -32768, 32767)) return;
+    if (!ReadFullSyncArray(state.at("joints"), s.joints, -32768, 32767)) return;
+    if (!ReadFullSyncArray(state.at("position"), s.position, -100000, 100000)) return;
+    if (!ReadFullSyncArray(state.at("scale"), s.scale, 0, 1)) return;
+    if (!ReadFullSyncNumber(state.at("speedXZ"), s.speedXZ, -1000, 1000)) return;
+    if (!ReadFullSyncNumber(state.at("velocityY"), s.velocityY, -1000, 1000)) return;
+    if (!ReadFullSyncNumber(state.at("gravity"), s.gravity, -100, 100)) return;
+    if (!ReadFullSyncNumber(state.at("animationFrame"), s.animationFrame, 0, 2000)) return;
+    if (!ReadFullSyncNumber(state.at("animationSpeed"), s.animationSpeed, -20, 20)) return;
+    if (!ReadFullSyncNumber(state.at("eggScale"), s.eggScale, 0.01, 10)) return;
+    if (!ReadFullSyncNumber(state.at("eggPitch"), s.eggPitch, -1000000, 1000000)) return;
+    if (!ReadFullSyncNumber(state.at("eggSquishAngle"), s.eggSquishAngle, -1000000, 1000000)) return;
+    if (!ReadFullSyncNumber(state.at("eggSquishAccel"), s.eggSquishAccel, -1000, 1000)) return;
+    if (!ReadFullSyncNumber(state.at("eggSquishAmount"), s.eggSquishAmount, -10, 10)) return;
+    if (!ReadFullSyncNumber(state.at("eggYOffset"), s.eggYOffset, -100000, 100000)) return;
+    if (!ReadFullSyncArray(state.at("eyeEnvColor"), s.eyeEnvColor, 0, 255)) return;
+    if (!ReadFullSyncArray(state.at("shieldKnockback"), s.shieldKnockback, -1000, 1000)) return;
+    fullSyncLarvae[child] = s;
+    fullSyncLarvaAges[child] = 0;
+}
+
+bool Anchor::ReadLarva(PlayState* play, int child, FullSyncLarvaState& s) {
+    if (FullSyncRole(play) != FULLSYNC_REPLICA || child < 0 || child >= 3 ||
+        fullSyncLarvaAges[child] > 40) return false;
+    s = fullSyncLarvae[child];
+    return true;
+}
+
+void Anchor::SendLarvaHit(PlayState* play, int child, u32 flags) {
+    if (FullSyncRole(play) != FULLSYNC_REPLICA || child < 0 || child >= 3 ||
+        fullSyncLarvaAges[child] > 40 || !flags) return;
+    auto packet = MakeFullSyncPacket("FULLSYNC_LARVA_HIT");
+    packet["child"] = child;
+    packet["flags"] = flags;
+    packet["damage"] = 0;
+    SendJsonToRemote(packet);
+}
+
+bool Anchor::PopLarvaHit(PlayState* play, int child, u32& flags) {
+    if (FullSyncRole(play) != FULLSYNC_OWNER || child < 0 || child >= 3 ||
+        fullSyncLarvaHits[child].empty()) return false;
+    flags = fullSyncLarvaHits[child].front();
+    fullSyncLarvaHits[child].pop();
+    return true;
+}
+
+extern "C" void FullSyncLarva_Publish(PlayState* play, int child, const FullSyncLarvaState* state) {
+    if (Anchor::Instance && state) Anchor::Instance->PublishLarva(play, child, *state);
+}
+extern "C" int FullSyncLarva_Read(PlayState* play, int child, FullSyncLarvaState* state) {
+    return Anchor::Instance && state && Anchor::Instance->ReadLarva(play, child, *state);
+}
+extern "C" void FullSyncLarva_SendHit(PlayState* play, int child, u32 flags) {
+    if (Anchor::Instance) Anchor::Instance->SendLarvaHit(play, child, flags);
+}
+extern "C" int FullSyncLarva_PopHit(PlayState* play, int child, u32* flags) {
+    return Anchor::Instance && flags && Anchor::Instance->PopLarvaHit(play, child, *flags);
 }
