@@ -1270,12 +1270,12 @@ void BossGoma_FloorAttackPosture(BossGoma* this, PlayState* play) {
     Math_ApproachZeroF(&this->actor.speedXZ, 0.5f, 2.0f);
 
     if (this->skelanime.curFrame >= (19.0f + 1.0f / 3.0f) && this->skelanime.curFrame <= 30.0f) {
-        Math_ApproachS(&this->actor.world.rot.y, Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor), 3,
+        Math_ApproachS(&this->actor.world.rot.y, Actor_WorldYawTowardActor(&this->actor, FullSyncGohma_Target(play, &this->actor)), 3,
                        0xBB8);
     }
 
     if (Animation_OnFrame(&this->skelanime, Animation_GetLastFrame(&gGohmaPrepareAttackAnim))) {
-        if (this->actor.xzDistToPlayer < 250.0f) {
+        if (FullSyncGohma_TargetDistance(play, &this->actor) < 250.0f) {
             BossGoma_SetupFloorPrepareAttack(this);
         } else {
             BossGoma_SetupFloorMain(this);
@@ -1422,7 +1422,7 @@ void BossGoma_FloorStunned(BossGoma* this, PlayState* play) {
 
     if (this->framesUntilNextAction == 0) {
         BossGoma_SetupFloorMain(this);
-        if (this->patienceTimer == 0 && this->actor.xzDistToPlayer < 130.0f) {
+        if (this->patienceTimer == 0 && FullSyncGohma_TargetDistance(play, &this->actor) < 130.0f) {
             this->timer = 20;
         }
     }
@@ -1439,7 +1439,7 @@ void BossGoma_FloorStunned(BossGoma* this, PlayState* play) {
 void BossGoma_FallJump(BossGoma* this, PlayState* play) {
     SkelAnime_Update(&this->skelanime);
     Math_ApproachS(&this->actor.shape.rot.x, 0, 2, 0xBB8);
-    Math_ApproachS(&this->actor.world.rot.y, Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor), 2,
+    Math_ApproachS(&this->actor.world.rot.y, Actor_WorldYawTowardActor(&this->actor, FullSyncGohma_Target(play, &this->actor)), 2,
                    0x7D0);
 
     if (this->actor.bgCheckFlags & BGCHECKFLAG_GROUND) {
@@ -1456,7 +1456,7 @@ void BossGoma_FallJump(BossGoma* this, PlayState* play) {
 void BossGoma_FallStruckDown(BossGoma* this, PlayState* play) {
     SkelAnime_Update(&this->skelanime);
     Math_ApproachS(&this->actor.shape.rot.x, 0, 2, 0xBB8);
-    Math_ApproachS(&this->actor.world.rot.y, Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor), 3,
+    Math_ApproachS(&this->actor.world.rot.y, Actor_WorldYawTowardActor(&this->actor, FullSyncGohma_Target(play, &this->actor)), 3,
                    0x7D0);
 
     if (this->actor.bgCheckFlags & BGCHECKFLAG_GROUND) {
@@ -1622,12 +1622,12 @@ void BossGoma_FloorMain(BossGoma* this, PlayState* play) {
     }
 
     if (!this->doNotMoveThisFrame) {
-        rot = Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor);
+        rot = Actor_WorldYawTowardActor(&this->actor, FullSyncGohma_Target(play, &this->actor));
 
         if (this->patienceTimer != 0) {
             this->patienceTimer--;
 
-            if (this->actor.xzDistToPlayer < 150.0f) {
+            if (FullSyncGohma_TargetDistance(play, &this->actor) < 150.0f) {
                 BossGoma_SetupFloorAttackPosture(this);
             }
 
@@ -1767,9 +1767,9 @@ void BossGoma_UpdateEye(BossGoma* this, PlayState* play) {
 
         if (this->eyeState != EYESTATE_IRIS_NO_FOLLOW_NO_IFRAMES) {
             targetEyeIrisRotY =
-                Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor) - this->actor.shape.rot.y;
+                Actor_WorldYawTowardActor(&this->actor, FullSyncGohma_Target(play, &this->actor)) - this->actor.shape.rot.y;
             targetEyeIrisRotX =
-                Actor_WorldPitchTowardActor(&this->actor, &GET_PLAYER(play)->actor) - this->actor.shape.rot.x;
+                Actor_WorldPitchTowardActor(&this->actor, FullSyncGohma_Target(play, &this->actor)) - this->actor.shape.rot.x;
 
             if (this->actor.shape.rot.x > 0x4000 || this->actor.shape.rot.x < -0x4000) {
                 targetEyeIrisRotY = -(s16)(targetEyeIrisRotY + 0x8000);

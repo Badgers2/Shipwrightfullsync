@@ -31,6 +31,8 @@ typedef struct {
     uint32_t seed;
     bool isSaveLoaded;
     bool isGameComplete;
+    bool fullSync = false;
+    uint32_t fullSyncPoseAge = 1000;
     s16 sceneNum;
     s8 curRoomNum;
     s32 entranceIndex;
@@ -136,6 +138,7 @@ class Anchor : public Network {
     uint64_t fullSyncSceneOwner = 0;
     uint64_t fullSyncSceneEpoch = 0;
     int FullSyncRole(PlayState* play);
+    Actor* FullSyncTarget(PlayState* play, Actor* source);
     void PublishGohma(PlayState* play, const FullSyncGohmaState& state);
     bool ReadGohma(PlayState* play, FullSyncGohmaState& state);
     void SendGohmaHit(PlayState* play, u32 flags);

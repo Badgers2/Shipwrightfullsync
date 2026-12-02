@@ -82,6 +82,8 @@ typedef struct {
 enum { FULLSYNC_LOCAL = 0, FULLSYNC_OWNER = 1, FULLSYNC_REPLICA = 2 };
 
 int FullSyncGohma_Role(PlayState* play);
+Actor* FullSyncGohma_Target(PlayState* play, Actor* source);
+f32 FullSyncGohma_TargetDistance(PlayState* play, Actor* source);
 void FullSyncGohma_Publish(PlayState* play, const FullSyncGohmaState* state);
 int FullSyncGohma_Read(PlayState* play, FullSyncGohmaState* state);
 void FullSyncGohma_SendHit(PlayState* play, u32 flags);

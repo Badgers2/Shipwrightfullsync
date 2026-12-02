@@ -291,6 +291,7 @@ void Anchor::PollFullSyncAuthority() {
         fullSyncScene = gPlayState->sceneNum;
         fullSyncRoom = gPlayState->roomCtx.curRoom.num;
     }
+    for (auto& [id, client] : clients) if (client.fullSyncPoseAge < 1000) ++client.fullSyncPoseAge;
     if (fullSyncLeaseAge < 1000) ++fullSyncLeaseAge;
     if (fullSyncGohmaAge < 1000) ++fullSyncGohmaAge;
     for (auto& age : fullSyncLarvaAges) if (age < 1000) ++age;
@@ -620,4 +621,41 @@ extern "C" void FullSyncLarva_SendHit(PlayState* play, int child, u32 flags) {
 }
 extern "C" int FullSyncLarva_PopHit(PlayState* play, int child, u32* flags) {
     return Anchor::Instance && flags && Anchor::Instance->PopLarvaHit(play, child, *flags);
+}
+
+// Only inspect live dummy actors in the current actor list. A cached Player*
+// may have been freed during scene changes or a reconnect.
+Actor* Anchor::FullSyncTarget(PlayState* play, Actor* source) {
+    Player* self = GET_PLAYER(play);
+    Actor* best = &self->actor;
+    if (FullSyncRole(play) != FULLSYNC_OWNER || !source) return best;
+    const auto blocked = PLAYER_STATE1_DEAD | PLAYER_STATE1_IN_CUTSCENE |
+                         PLAYER_STATE1_IN_ITEM_CS | PLAYER_STATE1_GETTING_ITEM;
+    float bestDistance = (self->stateFlags1 & blocked) ? 1.0e10f : Actor_WorldDistXZToActor(source, best);
+    const std::string team = CVarGetString(CVAR_REMOTE_ANCHOR("TeamId"), "default");
+    for (Actor* actor = play->actorCtx.actorLists[ACTORCAT_NPC].head; actor; actor = actor->next) {
+        if (actor->id != ACTOR_EN_OE2 || actor->update != DummyPlayer_Update) continue;
+        const auto id = GetDummyPlayerClientId(actor);
+        const auto it = clients.find(id);
+        if (it == clients.end()) continue;
+        const auto& client = it->second;
+        if (!client.online || client.self || !client.isSaveLoaded || !client.fullSync ||
+            client.clientVersion != clientVersion || client.teamId != team ||
+            client.seed != fullSyncSeed || client.sceneNum != play->sceneNum ||
+            client.curRoomNum != play->roomCtx.curRoom.num || client.fullSyncPoseAge > 40 ||
+            (client.stateFlags1 & blocked)) continue;
+        const float distance = Actor_WorldDistXZToActor(source, actor);
+        if (std::isfinite(distance) && distance + 15.0f < bestDistance) {
+            best = actor;
+            bestDistance = distance;
+        }
+    }
+    return best;
+}
+
+extern "C" Actor* FullSyncGohma_Target(PlayState* play, Actor* source) {
+    return Anchor::Instance ? Anchor::Instance->FullSyncTarget(play, source) : &GET_PLAYER(play)->actor;
+}
+extern "C" f32 FullSyncGohma_TargetDistance(PlayState* play, Actor* source) {
+    return Actor_WorldDistXZToActor(source, FullSyncGohma_Target(play, source));
 }
