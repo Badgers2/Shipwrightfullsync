@@ -291,6 +291,7 @@ void EnCrow_FlyIdle(EnCrow* this, PlayState* play) {
 
 void EnCrow_DiveAttack(EnCrow* this, PlayState* play) {
     Player* player = GET_PLAYER(play);
+    Actor* targetActor = FullSyncEnemy_Target(play, &this->actor);
     s32 facingPlayer;
     Vec3f pos;
     s16 target;
@@ -303,9 +304,9 @@ void EnCrow_DiveAttack(EnCrow* this, PlayState* play) {
     facingPlayer = Actor_IsFacingPlayer(&this->actor, 0x2800);
 
     if (facingPlayer) {
-        pos.x = player->actor.world.pos.x;
-        pos.y = player->actor.world.pos.y + 20.0f;
-        pos.z = player->actor.world.pos.z;
+        pos.x = targetActor->world.pos.x;
+        pos.y = targetActor->world.pos.y + 20.0f;
+        pos.z = targetActor->world.pos.z;
         target = Actor_WorldPitchTowardPoint(&this->actor, &pos);
         if (target > 0x3000) {
             target = 0x3000;

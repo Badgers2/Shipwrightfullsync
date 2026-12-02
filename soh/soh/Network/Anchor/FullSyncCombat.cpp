@@ -1,6 +1,7 @@
 #include "Anchor.h"
 #include <cmath>
 #include <type_traits>
+#include <utility>
 #include "soh/ObjectExtension/ActorListIndex.h"
 
 extern "C" {
@@ -85,7 +86,29 @@ void Anchor::HandlePacket_FullSyncAuthority(const nlohmann::json& payload) {
     const auto owner = payload.at("owner").get<uint64_t>();
     const auto epoch = payload.at("epoch").get<uint64_t>();
     if (owner != fullSyncSceneOwner || epoch != fullSyncSceneEpoch) {
+        // Keep confirmed removals during an in-room owner handoff. Never
+        // preserve hit/contact queues from the previous authority epoch.
+        const bool sameEncounter = fullSyncSceneOwner && fullSyncScene == gPlayState->sceneNum &&
+            fullSyncRoom == gPlayState->roomCtx.curRoom.num && fullSyncSeed == payload.at("seed").get<uint32_t>();
+        auto oldEnemies = std::move(fullSyncEnemies);
+        auto oldKeese = std::move(fullSyncKeese);
         ResetFullSyncCombat();
+        if (sameEncounter) {
+            for (auto& [key, entry] : oldEnemies) {
+                if (entry.state.phase == FULLSYNC_ENEMY_REMOVED) {
+                    entry.hits = {};
+                    entry.contact = 0;
+                    fullSyncEnemies.emplace(key, std::move(entry));
+                }
+            }
+            for (auto& [key, entry] : oldKeese) {
+                if (entry.state.phase == 11) {
+                    entry.hits = {};
+                    entry.contact = false;
+                    fullSyncKeese.emplace(key, std::move(entry));
+                }
+            }
+        }
     }
     fullSyncScene = gPlayState->sceneNum;
     fullSyncRoom = gPlayState->roomCtx.curRoom.num;
