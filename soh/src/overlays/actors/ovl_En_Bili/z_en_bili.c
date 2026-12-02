@@ -206,8 +206,8 @@ void EnBili_SetupRecoil(EnBili* this) {
         Animation_PlayLoop(&this->skelAnime, &gBiriDefaultAnim);
     }
 
-    // A replicated hit has no local weapon actor. Use the selected target as
-    // a safe directional fallback rather than dereferencing a network pointer.
+    // Replicated hits use the selected local target actor as the source.
+    // If no source exists, avoid dereferencing a null collision pointer.
     Vec3f* origin = this->collider.base.ac != NULL ? &this->collider.base.ac->prevPos : &this->actor.focus.pos;
     this->actor.world.rot.y = Actor_WorldYawTowardPoint(&this->actor, origin) + 0x8000;
     this->actor.world.rot.x = Actor_WorldPitchTowardPoint(&this->actor, origin);

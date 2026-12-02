@@ -1357,6 +1357,14 @@ static void EnWf_FullSyncPublish(EnWf* this, PlayState* play, int removed) {
 
 static void EnWf_FullSyncReplica(EnWf* this, PlayState* play) {
     FullSyncEnemyState state;
+    // Match native guard precedence, and avoid applying the same overlapping
+    // weapon contact twice through the body and tail on successive frames.
+    if (this->colliderSpheres.base.acFlags & AC_BOUNCED) {
+        this->colliderCylinderBody.base.acFlags &= ~AC_HIT;
+        this->colliderCylinderTail.base.acFlags &= ~AC_HIT;
+    } else if (this->colliderCylinderBody.base.acFlags & AC_HIT) {
+        this->colliderCylinderTail.base.acFlags &= ~AC_HIT;
+    }
     FullSyncEnemy_ForwardCollisions(play, &this->actor, &this->colliderSpheres);
     FullSyncEnemy_ForwardCylinder(play, &this->actor, &this->colliderCylinderBody, 4);
     FullSyncEnemy_ForwardCylinder(play, &this->actor, &this->colliderCylinderTail, 5);

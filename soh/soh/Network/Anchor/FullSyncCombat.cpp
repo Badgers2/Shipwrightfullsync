@@ -883,6 +883,7 @@ void Anchor::PublishEnemy(PlayState* play, u32 id, s16 type, const FullSyncEnemy
         { "ac", s.ac },
         { "oc", s.oc },
         { "hard", s.hard },
+        { "baseEnabled", s.baseEnabled },
         { "colType", s.colType },
         { "attention", s.attention },
         { "hostile", s.hostile },
@@ -966,6 +967,8 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
     if (!ReadFullSyncNumber(state.at("ac"), s.ac, 0, 1)) return;
     if (!ReadFullSyncNumber(state.at("oc"), s.oc, 0, 1)) return;
     if (!ReadFullSyncNumber(state.at("hard"), s.hard, 0, 1)) return;
+    if (!state.contains("baseEnabled")) s.baseEnabled = 7;
+    else if (!ReadFullSyncNumber(state.at("baseEnabled"), s.baseEnabled, 0, 7)) return;
     if (!ReadFullSyncNumber(state.at("colType"), s.colType, 0, 13)) return;
     if (!ReadFullSyncNumber(state.at("attention"), s.attention, 0, 1)) return;
     if (!ReadFullSyncNumber(state.at("hostile"), s.hostile, 0, 1)) return;
@@ -980,6 +983,7 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
     if (!ReadFullSyncArray(state.at("shapeRot"), s.shapeRot, -32768, 32767)) return;
     if (!ReadFullSyncArray(state.at("joints"), s.joints, -32768, 32767)) return;
     if (!ReadFullSyncArray(state.at("spheres"), s.spheres, -32768, 32767)) return;
+    if ((type == ACTOR_EN_BILI || type == ACTOR_EN_WF) && !state.contains("cylinders")) return;
     if (state.contains("cylinders") && !ReadFullSyncArray(state.at("cylinders"), s.cylinders, -32768, 32767)) return;
     if (!ReadFullSyncArray(state.at("custom"), s.custom, -32768, 32767)) return;
     if (!ReadFullSyncArray(state.at("position"), s.position, -100000, 100000)) return;
@@ -1104,6 +1108,8 @@ static bool CaptureEnemyPose(PlayState* play, Actor* actor, SkelAnime* skel, Col
     s->mode = skel->mode;
     s->limbCount = skel->limbCount;
     s->hard = (base->acFlags & AC_HARD) != 0;
+    s->baseEnabled = ((base->atFlags & AT_ON) ? 1 : 0) | ((base->acFlags & AC_ON) ? 2 : 0) |
+                     ((base->ocFlags1 & OC1_ON) ? 4 : 0);
     s->colType = base->colType;
     s->attention = (actor->flags & ACTOR_FLAG_ATTENTION_ENABLED) != 0;
     s->hostile = (actor->flags & ACTOR_FLAG_HOSTILE) != 0;
@@ -1245,10 +1251,9 @@ extern "C" int FullSyncEnemy_Apply(PlayState* play, Actor* actor, SkelAnime* ske
     collider->base.colType = s->colType;
     if (s->hard) collider->base.acFlags |= AC_HARD;
     else collider->base.acFlags &= ~AC_HARD;
-    if (s->ac) collider->base.acFlags |= AC_ON;
-    else collider->base.acFlags &= ~AC_ON;
-    if (s->at) collider->base.atFlags |= AT_ON;
-    else collider->base.atFlags &= ~AT_ON;
+    collider->base.acFlags = (collider->base.acFlags & ~AC_ON) | ((s->baseEnabled & 2) ? AC_ON : 0);
+    collider->base.atFlags = (collider->base.atFlags & ~AT_ON) | ((s->baseEnabled & 1) ? AT_ON : 0);
+    collider->base.ocFlags1 = (collider->base.ocFlags1 & ~OC1_ON) | ((s->baseEnabled & 4) ? OC1_ON : 0);
     for (int i = 0; i < collider->count; ++i) {
         auto& elem = collider->elements[i];
         elem.info.bumperFlags = (elem.info.bumperFlags & ~BUMP_ON) | ((s->bumpMask & (1u << i)) ? BUMP_ON : 0);

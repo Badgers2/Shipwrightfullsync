@@ -21,6 +21,7 @@ typedef struct {
     u8 ac;
     u8 oc;
     u8 hard;
+    u8 baseEnabled; // native enable bits, independent of this frame's registration
     u8 colType;
     u8 attention;
     u8 hostile;
