@@ -929,12 +929,13 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
         // Unknown or inactive actor slots cannot create hit queues.
         if (!fullSyncEnemies.contains(key)) return;
         auto& entry = fullSyncEnemies.at(key);
-        if (entry.age > 40 || entry.state.health == 0 || entry.state.phase == FULLSYNC_ENEMY_REMOVED) return;
+        if (entry.age > 40 || entry.state.phase == FULLSYNC_ENEMY_REMOVED) return;
         if (kind == "FULLSYNC_ENEMY_CONTACT") {
             if (entry.state.at && payload.at("bounced").is_boolean())
                 entry.contact = payload.at("bounced").get<bool>() ? 2 : 1;
             return;
         }
+        if (entry.state.health == 0) return;
         FullSyncEnemyHit hit{};
         if (entry.hits.size() < 2 &&
             ReadFullSyncNumber(payload.at("element"), hit.element, 0, 7) &&
@@ -1076,6 +1077,7 @@ int Anchor::PopEnemyContact(PlayState* play, u32 id, s16 type) {
 
 extern "C" int FullSyncEnemy_Role(PlayState* play, Actor* actor) {
     return Anchor::Instance && actor && FullSyncEnemyType(actor->id) &&
+           (actor->id != ACTOR_EN_BILI || actor->params == -1 || actor->params == 1) &&
            FullSyncMapActor_Id(play, actor) &&
            !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)
         ? Anchor::Instance->FullSyncRole(play) : FULLSYNC_LOCAL;
@@ -1245,6 +1247,8 @@ extern "C" int FullSyncEnemy_Apply(PlayState* play, Actor* actor, SkelAnime* ske
     else collider->base.acFlags &= ~AC_HARD;
     if (s->ac) collider->base.acFlags |= AC_ON;
     else collider->base.acFlags &= ~AC_ON;
+    if (s->at) collider->base.atFlags |= AT_ON;
+    else collider->base.atFlags &= ~AT_ON;
     for (int i = 0; i < collider->count; ++i) {
         auto& elem = collider->elements[i];
         elem.info.bumperFlags = (elem.info.bumperFlags & ~BUMP_ON) | ((s->bumpMask & (1u << i)) ? BUMP_ON : 0);
@@ -1274,7 +1278,7 @@ extern "C" void FullSyncEnemy_ForwardCollisions(PlayState* play, Actor* actor, C
         Anchor::Instance->SendEnemyContact(play, FullSyncMapActor_Id(play, actor), actor->id,
                                            (collider->base.atFlags & AT_BOUNCED) != 0);
     // Clear even when a later snapshot is missing; replicas never consume their own hit.
-    collider->base.acFlags &= ~AC_HIT;
+    collider->base.acFlags &= ~(AC_HIT | AC_BOUNCED);
     collider->base.atFlags &= ~(AT_HIT | AT_BOUNCED);
     for (int i = 0; i < collider->count; ++i) {
         auto& info = collider->elements[i].info;

@@ -5,6 +5,7 @@
  */
 
 #include "z_en_wf.h"
+#include "soh/Network/Anchor/FullSyncEnemy.h"
 #include "vt.h"
 #include "overlays/actors/ovl_En_Encount1/z_en_encount1.h"
 #include "objects/object_wf/object_wf.h"
@@ -1303,16 +1304,125 @@ void EnWf_UpdateDamage(EnWf* this, PlayState* play) {
     }
 }
 
+static EnWfActionFunc sEnWfSyncActions[] = {
+    EnWf_WaitToAppear, EnWf_Wait, EnWf_RunAtPlayer, EnWf_SearchForPlayer, EnWf_RunAroundPlayer, EnWf_Slash, EnWf_RecoilFromBlockedSlash, EnWf_BackflipAway, EnWf_Stunned, EnWf_Damaged, EnWf_SomersaultAndAttack, EnWf_Blocking, EnWf_Sidestep, EnWf_Die
+};
+static AnimationHeader* sEnWfSyncAnimations[] = {
+    &gWolfosRearingUpFallingOverAnim, &gWolfosWaitingAnim, &gWolfosRunningAnim, &gWolfosSidesteppingAnim, &gWolfosSlashingAnim, &gWolfosBackflippingAnim, &gWolfosDamagedAnim, &gWolfosBlockingAnim
+};
+
+static void EnWf_FullSyncPublish(EnWf* this, PlayState* play, int removed) {
+    FullSyncEnemyState state = { 0 };
+    if (!FullSyncEnemy_Capture(play, &this->actor, &this->skelAnime, &this->colliderSpheres, &state)) return;
+    state.phase = FULLSYNC_ENEMY_REMOVED;
+    if (!removed) {
+        state.phase = 0;
+        for (int i = 0; i < ARRAY_COUNT(sEnWfSyncActions); ++i) {
+            if (this->actionFunc == sEnWfSyncActions[i]) {
+                state.phase = i + 1;
+                break;
+            }
+        }
+        if (!state.phase) return;
+        int animationFound = false;
+        for (int i = 0; i < ARRAY_COUNT(sEnWfSyncAnimations); ++i) {
+            if (this->skelAnime.animation == sEnWfSyncAnimations[i]) {
+                state.animation = i;
+                animationFound = true;
+                break;
+            }
+        }
+        if (!animationFound) return;
+    } else {
+        state.health = 0;
+        state.at = state.ac = state.oc = 0;
+    }
+    FullSyncEnemy_CaptureExtraCylinder(play, &this->colliderCylinderBody, &state, 0);
+    FullSyncEnemy_CaptureExtraCylinder(play, &this->colliderCylinderTail, &state, 1);
+    state.custom[0] = this->action;
+    state.custom[1] = this->actionTimer;
+    state.custom[2] = this->slashStatus;
+    state.custom[3] = this->eyeIndex;
+    state.custom[4] = this->fireTimer;
+    state.custom[5] = this->damageEffect;
+    state.custom[6] = this->unk_2E0;
+    state.custom[7] = this->unk_2E2;
+    state.custom[8] = this->runAngle;
+    state.custom[9] = this->unk_4D4.y;
+    state.customFloat[0] = this->runSpeed;
+    state.customFloat[1] = this->actor.shape.shadowScale;
+    if (removed) state.cylinders[0] = state.cylinders[12] = 0;
+    FullSyncEnemy_Publish(play, &this->actor, &state);
+}
+
+static void EnWf_FullSyncReplica(EnWf* this, PlayState* play) {
+    FullSyncEnemyState state;
+    FullSyncEnemy_ForwardCollisions(play, &this->actor, &this->colliderSpheres);
+    FullSyncEnemy_ForwardCylinder(play, &this->actor, &this->colliderCylinderBody, 4);
+    FullSyncEnemy_ForwardCylinder(play, &this->actor, &this->colliderCylinderTail, 5);
+    if (!FullSyncEnemy_Read(play, &this->actor, &state)) return;
+    if (state.phase == FULLSYNC_ENEMY_REMOVED) {
+        Actor_Kill(&this->actor);
+        return;
+    }
+    if (state.phase < 1 || state.phase > ARRAY_COUNT(sEnWfSyncActions) ||
+        state.animation < 0 || state.animation >= ARRAY_COUNT(sEnWfSyncAnimations)) return;
+    if (!FullSyncEnemy_Apply(play, &this->actor, &this->skelAnime, &this->colliderSpheres, &state, sEnWfSyncAnimations[state.animation])) return;
+    this->actionFunc = sEnWfSyncActions[state.phase - 1];
+    this->action = state.custom[0];
+    this->actionTimer = state.custom[1];
+    this->slashStatus = state.custom[2];
+    this->eyeIndex = state.custom[3];
+    this->fireTimer = state.custom[4];
+    this->damageEffect = state.custom[5];
+    this->unk_2E0 = state.custom[6];
+    this->unk_2E2 = state.custom[7];
+    this->runAngle = state.custom[8];
+    this->unk_4D4.y = state.custom[9];
+    this->runSpeed = state.customFloat[0];
+    this->actor.shape.shadowScale = state.customFloat[1];
+    Actor_UpdateBgCheckInfo(play, &this->actor, 32.0f, 30.0f, 60.0f, 0x1D);
+    FullSyncEnemy_RegisterColliders(play, &this->colliderSpheres, &state);
+    FullSyncEnemy_ApplyExtraCylinder(play, &this->colliderCylinderBody, &state, 0);
+    FullSyncEnemy_ApplyExtraCylinder(play, &this->colliderCylinderTail, &state, 1);
+}
+
 void EnWf_Update(Actor* thisx, PlayState* play) {
     s32 pad;
     EnWf* this = (EnWf*)thisx;
+    int role = FullSyncEnemy_Role(play, thisx);
+    if (role == FULLSYNC_REPLICA) {
+        EnWf_FullSyncReplica(this, play);
+        return;
+    }
+    ColliderInfo synthetic = { 0 };
+    int injected = false;
+    if (role == FULLSYNC_OWNER) {
+        FullSyncEnemy_UpdateTarget(play, thisx);
+        int contact = FullSyncEnemy_PopContact(play, thisx);
+        if (contact && this->slashStatus > 0) {
+            this->colliderSpheres.base.atFlags |= AT_HIT;
+            if (contact == 2) this->colliderSpheres.base.atFlags |= AT_BOUNCED;
+        }
+        injected = FullSyncEnemy_InjectMulti(play, thisx, &this->colliderSpheres,
+                                            &this->colliderCylinderBody, &this->colliderCylinderTail, &synthetic);
+    }
 
     EnWf_UpdateDamage(this, play);
+    if (injected) {
+        FullSyncEnemy_ClearInjectedHit(&this->colliderSpheres, &synthetic);
+        FullSyncEnemy_ClearCylinder(&this->colliderCylinderBody, &synthetic);
+        FullSyncEnemy_ClearCylinder(&this->colliderCylinderTail, &synthetic);
+    }
 
     if (this->actor.colChkInfo.damageEffect != ENWF_DMGEFF_ICE_MAGIC) {
         Actor_MoveXZGravity(&this->actor);
         Actor_UpdateBgCheckInfo(play, &this->actor, 32.0f, 30.0f, 60.0f, 0x1D);
         this->actionFunc(this, play);
+        if (role == FULLSYNC_OWNER && thisx->update == NULL) {
+            EnWf_FullSyncPublish(this, play, true);
+            return;
+        }
         func_80B36F40(this, play);
     }
 
@@ -1355,6 +1465,7 @@ void EnWf_Update(Actor* thisx, PlayState* play) {
     } else {
         this->eyeIndex = (this->eyeIndex + 1) & 3;
     }
+    if (role == FULLSYNC_OWNER && (play->gameplayFrames & 1) == 0) EnWf_FullSyncPublish(this, play, false);
 }
 
 s32 EnWf_OverrideLimbDraw(PlayState* play, s32 limbIndex, Gfx** dList, Vec3f* pos, Vec3s* rot, void* thisx) {

@@ -5,6 +5,7 @@
  */
 
 #include "z_en_bili.h"
+#include "soh/Network/Anchor/FullSyncEnemy.h"
 #include "objects/object_bl/object_bl.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 
@@ -205,8 +206,11 @@ void EnBili_SetupRecoil(EnBili* this) {
         Animation_PlayLoop(&this->skelAnime, &gBiriDefaultAnim);
     }
 
-    this->actor.world.rot.y = Actor_WorldYawTowardPoint(&this->actor, &this->collider.base.ac->prevPos) + 0x8000;
-    this->actor.world.rot.x = Actor_WorldPitchTowardPoint(&this->actor, &this->collider.base.ac->prevPos);
+    // A replicated hit has no local weapon actor. Use the selected target as
+    // a safe directional fallback rather than dereferencing a network pointer.
+    Vec3f* origin = this->collider.base.ac != NULL ? &this->collider.base.ac->prevPos : &this->actor.focus.pos;
+    this->actor.world.rot.y = Actor_WorldYawTowardPoint(&this->actor, origin) + 0x8000;
+    this->actor.world.rot.x = Actor_WorldPitchTowardPoint(&this->actor, origin);
     this->actionFunc = EnBili_Recoil;
     this->actor.speedXZ = 5.0f;
 }
@@ -597,17 +601,102 @@ void EnBili_UpdateDamage(EnBili* this, PlayState* play) {
     }
 }
 
+static EnBiliActionFunc sEnBiliSyncActions[] = {
+    EnBili_FloatIdle, EnBili_SpawnedFlyApart, EnBili_DischargeLightning, EnBili_Climb, EnBili_ApproachPlayer, EnBili_SetNewHomeHeight, EnBili_Recoil, EnBili_Burnt, EnBili_Die, EnBili_Stunned, EnBili_Frozen
+};
+static AnimationHeader* sEnBiliSyncAnimations[] = {
+    &gBiriDefaultAnim, &gBiriDischargeLightningAnim, &gBiriClimbAnim
+};
+
+static void EnBili_FullSyncPublish(EnBili* this, PlayState* play, int removed) {
+    FullSyncEnemyState state = { 0 };
+    if (!FullSyncEnemy_CaptureCylinder(play, &this->actor, &this->skelAnime, &this->collider, &state)) return;
+    state.phase = FULLSYNC_ENEMY_REMOVED;
+    if (!removed) {
+        state.phase = 0;
+        for (int i = 0; i < ARRAY_COUNT(sEnBiliSyncActions); ++i) {
+            if (this->actionFunc == sEnBiliSyncActions[i]) {
+                state.phase = i + 1;
+                break;
+            }
+        }
+        if (!state.phase) return;
+        int animationFound = false;
+        for (int i = 0; i < ARRAY_COUNT(sEnBiliSyncAnimations); ++i) {
+            if (this->skelAnime.animation == sEnBiliSyncAnimations[i]) {
+                state.animation = i;
+                animationFound = true;
+                break;
+            }
+        }
+        if (!animationFound) return;
+    } else {
+        state.health = 0;
+        state.at = state.ac = state.oc = 0;
+    }
+    state.custom[0] = this->timer;
+    state.custom[1] = CLAMP_MAX(this->tentaclesTexIndex, 7);
+    state.custom[2] = this->playFlySound;
+    state.custom[3] = this->actor.draw != NULL;
+    state.customFloat[0] = this->actor.home.pos.y;
+    if (removed) state.cylinders[0] = state.cylinders[12] = 0;
+    FullSyncEnemy_Publish(play, &this->actor, &state);
+}
+
+static void EnBili_FullSyncReplica(EnBili* this, PlayState* play) {
+    FullSyncEnemyState state;
+    FullSyncEnemy_ForwardCylinder(play, &this->actor, &this->collider, 0);
+    if (!FullSyncEnemy_Read(play, &this->actor, &state)) return;
+    if (state.phase == FULLSYNC_ENEMY_REMOVED) {
+        Actor_Kill(&this->actor);
+        return;
+    }
+    if (state.phase < 1 || state.phase > ARRAY_COUNT(sEnBiliSyncActions) ||
+        state.animation < 0 || state.animation >= ARRAY_COUNT(sEnBiliSyncAnimations)) return;
+    if (!FullSyncEnemy_ApplyCylinder(play, &this->actor, &this->skelAnime, &this->collider, &state, sEnBiliSyncAnimations[state.animation])) return;
+    this->actionFunc = sEnBiliSyncActions[state.phase - 1];
+    this->timer = state.custom[0];
+    this->tentaclesTexIndex = state.custom[1];
+    this->playFlySound = state.custom[2];
+    this->actor.draw = state.custom[3] ? EnBili_Draw : NULL;
+    this->actor.home.pos.y = state.customFloat[0];
+    Actor_UpdateBgCheckInfo(play, &this->actor, 5.0f, this->collider.dim.radius, this->collider.dim.height, 7);
+    if (this->actionFunc == EnBili_DischargeLightning)
+        Actor_PlaySfx_Flagged(&this->actor, NA_SE_EN_BIRI_SPARK - SFX_FLAG);
+}
+
 void EnBili_Update(Actor* thisx, PlayState* play2) {
     PlayState* play = play2;
     EnBili* this = (EnBili*)thisx;
-
-    if (this->collider.base.atFlags & AT_HIT) {
+    int role = FullSyncEnemy_Role(play, thisx);
+    if (role == FULLSYNC_REPLICA) {
+        EnBili_FullSyncReplica(this, play);
+        return;
+    }
+    ColliderInfo synthetic = { 0 };
+    int injected = false;
+    int contact = 0;
+    if (role == FULLSYNC_OWNER) {
+        FullSyncEnemy_UpdateTarget(play, thisx);
+        contact = FullSyncEnemy_PopContact(play, thisx);
+        injected = FullSyncEnemy_InjectCylinder(play, thisx, &this->collider, &synthetic);
+        if (injected) this->collider.base.ac = FullSyncEnemy_Target(play, thisx);
+    }
+    if ((this->collider.base.atFlags & AT_HIT) || (contact && (this->collider.base.atFlags & AT_ON))) {
         this->collider.base.atFlags &= ~AT_HIT;
         EnBili_SetupDischargeLightning(this);
     }
 
     EnBili_UpdateDamage(this, play);
+    if (injected) {
+        FullSyncEnemy_ClearCylinder(&this->collider, &synthetic);
+        this->collider.base.ac = NULL;
+    }
     this->actionFunc(this, play);
+    if (role == FULLSYNC_OWNER && thisx->update == NULL) {
+        EnBili_FullSyncPublish(this, play, true);
+        return;
+    }
 
     if (this->actionFunc != EnBili_Die) {
         EnBili_UpdateTentaclesIndex(this);
@@ -641,6 +730,7 @@ void EnBili_Update(Actor* thisx, PlayState* play2) {
         CollisionCheck_SetOC(play, &play->colChkCtx, &this->collider.base);
         Actor_SetFocus(&this->actor, 0.0f);
     }
+    if (role == FULLSYNC_OWNER && (play->gameplayFrames & 1) == 0) EnBili_FullSyncPublish(this, play, false);
 }
 
 // Draw and associated functions
