@@ -77,6 +77,9 @@ class Anchor : public Network {
     bool justLoadedSave = false;
     bool isHandlingUpdateTeamState = false;
     bool isProcessingIncomingPacket = false;
+    uint32_t fullSyncPollFrames = 0;
+    void PollFullSyncAuthority();
+    void HandlePacket_FullSyncAuthority(const nlohmann::json& payload);
     std::queue<nlohmann::json> incomingPacketQueue;
     std::mutex incomingPacketQueueMutex;
     std::queue<nlohmann::json> outgoingPacketQueue;
@@ -113,6 +116,8 @@ class Anchor : public Network {
 
   public:
     uint32_t ownClientId;
+    uint64_t fullSyncSceneOwner = 0;
+    uint64_t fullSyncSceneEpoch = 0;
     inline static const std::string clientVersion = (char*)gGitCommitHash;
 
     // Packet types //

@@ -23,6 +23,9 @@ void Anchor::Enable() {
 void Anchor::Disable() {
     Network::Disable();
 
+    fullSyncSceneOwner = 0;
+    fullSyncSceneEpoch = 0;
+    fullSyncPollFrames = 0;
     clients.clear();
     RefreshClientActors();
 }
@@ -127,7 +130,9 @@ void Anchor::ProcessIncomingPacketQueue() {
 
         try {
             // packetType here is a string so we can't use a switch statement
-            if (packetType == ALL_CLIENT_STATE)
+            if (packetType == "FULLSYNC_SCENE_AUTHORITY")
+                HandlePacket_FullSyncAuthority(payload);
+            else if (packetType == ALL_CLIENT_STATE)
                 HandlePacket_AllClientState(payload);
             else if (packetType == DAMAGE_PLAYER)
                 HandlePacket_DamagePlayer(payload);
@@ -246,4 +251,37 @@ bool Anchor::IsSaveLoaded() {
     }
 
     return true;
+}
+
+ // Experimental authority discovery. This is diagnostic only: no actor
+ // behavior is changed until a replication adapter has been implemented.
+void Anchor::PollFullSyncAuthority() {
+    if (!IsSaveLoaded() || !roomState.syncItemsAndFlags ||
+        !CVarGetInteger(CVAR_REMOTE_ANCHOR("FullSyncAuthority"), 0)) {
+        fullSyncSceneOwner = 0;
+        fullSyncSceneEpoch = 0;
+        fullSyncPollFrames = 0;
+        return;
+    }
+    if (++fullSyncPollFrames < 120) {
+        return;
+    }
+    fullSyncPollFrames = 0;
+    SendPacket_UpdateClientState();
+    SendJsonToRemote({ { "type", "FULLSYNC_REQUEST_SCENE_AUTHORITY" }, { "quiet", true } });
+}
+
+void Anchor::HandlePacket_FullSyncAuthority(const nlohmann::json& payload) {
+    if (!IsSaveLoaded() || !CVarGetInteger(CVAR_REMOTE_ANCHOR("FullSyncAuthority"), 0) ||
+        payload.at("version").get<int>() != 1) {
+        return;
+    }
+    const auto localState = PrepClientState();
+    if (payload.at("scene") != localState.at("sceneNum") ||
+        payload.at("room") != localState.at("curRoomNum") ||
+        payload.at("seed") != localState.at("seed")) {
+        return;
+    }
+    fullSyncSceneOwner = payload.at("owner").get<uint64_t>();
+    fullSyncSceneEpoch = payload.at("epoch").get<uint64_t>();
 }

@@ -58,6 +58,9 @@ void Anchor::RegisterHooks() {
     // #region Hooks that are required for basic Anchor functionality
 
     COND_HOOK(OnSceneSpawnActors, isConnected, [&]() {
+        fullSyncSceneOwner = 0;
+        fullSyncSceneEpoch = 0;
+        fullSyncPollFrames = 119;
         SendPacket_UpdateClientState();
 
         if (IsSaveLoaded()) {
@@ -96,6 +99,7 @@ void Anchor::RegisterHooks() {
         }
 
         SendPacket_PlayerUpdate();
+        PollFullSyncAuthority();
     });
 
     COND_HOOK(OnGameFrameUpdate, isConnected, [&]() { ProcessIncomingPacketQueue(); });

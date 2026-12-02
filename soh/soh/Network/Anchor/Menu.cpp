@@ -70,6 +70,9 @@ void AnchorMainMenu(WidgetInfo& info) {
         CVarSetString(CVAR_REMOTE_ANCHOR("TeamId"), anchorTeamId.c_str());
         Ship::Context::GetRawInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
     }
+    UIWidgets::CVarCheckbox("FullSync authority (experimental, custom server only)",
+                            CVAR_REMOTE_ANCHOR("FullSyncAuthority"),
+                            UIWidgets::CheckboxOptions().DefaultValue(false).Color(THEME_COLOR));
     ImGui::Spacing();
 
     if (UIWidgets::Button("Restore Defaults", UIWidgets::ButtonOptions()
@@ -130,6 +133,11 @@ void AnchorMainMenu(WidgetInfo& info) {
 
     ImGui::SeparatorText("Current Room");
     ImGui::Text("%s Connected", ICON_FA_CHECK);
+    if (CVarGetInteger(CVAR_REMOTE_ANCHOR("FullSyncAuthority"), 0)) {
+        ImGui::Text("FullSync scene owner: %llu (epoch %llu)",
+                    static_cast<unsigned long long>(anchor->fullSyncSceneOwner),
+                    static_cast<unsigned long long>(anchor->fullSyncSceneEpoch));
+    }
 
     UIWidgets::PushStyleButton(THEME_COLOR);
     if (ImGui::Button("Request Team State")) {
