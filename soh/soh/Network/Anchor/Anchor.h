@@ -12,6 +12,7 @@
 extern "C" {
 #include "variables.h"
 #include "z64.h"
+#include "FullSyncGohma.h"
 }
 
 void DummyPlayer_Init(Actor* actor, PlayState* play);
@@ -78,6 +79,17 @@ class Anchor : public Network {
     bool isHandlingUpdateTeamState = false;
     bool isProcessingIncomingPacket = false;
     uint32_t fullSyncPollFrames = 0;
+    uint32_t fullSyncLeaseAge = 1000;
+    uint32_t fullSyncGohmaAge = 1000;
+    int fullSyncScene = -1;
+    int fullSyncRoom = -1;
+    uint32_t fullSyncSeed = 0;
+    FullSyncGohmaState fullSyncGohmaSnapshot{};
+    std::queue<u32> fullSyncGohmaHits;
+    void ResetFullSync();
+    bool FullSyncScopeMatches(const nlohmann::json& payload);
+    nlohmann::json MakeFullSyncPacket(const char* kind);
+    void HandlePacket_FullSyncGohma(const nlohmann::json& payload, bool hit);
     void PollFullSyncAuthority();
     void HandlePacket_FullSyncAuthority(const nlohmann::json& payload);
     std::queue<nlohmann::json> incomingPacketQueue;
@@ -118,6 +130,11 @@ class Anchor : public Network {
     uint32_t ownClientId;
     uint64_t fullSyncSceneOwner = 0;
     uint64_t fullSyncSceneEpoch = 0;
+    int FullSyncRole(PlayState* play);
+    void PublishGohma(PlayState* play, const FullSyncGohmaState& state);
+    bool ReadGohma(PlayState* play, FullSyncGohmaState& state);
+    void SendGohmaHit(PlayState* play, u32 flags);
+    bool PopGohmaHit(PlayState* play, u32& flags);
     inline static const std::string clientVersion = (char*)gGitCommitHash;
 
     // Packet types //

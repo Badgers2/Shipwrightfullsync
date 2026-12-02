@@ -58,9 +58,7 @@ void Anchor::RegisterHooks() {
     // #region Hooks that are required for basic Anchor functionality
 
     COND_HOOK(OnSceneSpawnActors, isConnected, [&]() {
-        fullSyncSceneOwner = 0;
-        fullSyncSceneEpoch = 0;
-        fullSyncPollFrames = 119;
+        ResetFullSync();
         SendPacket_UpdateClientState();
 
         if (IsSaveLoaded()) {
@@ -68,7 +66,10 @@ void Anchor::RegisterHooks() {
         }
     });
 
-    COND_HOOK(OnPresentFileSelect, isConnected, [&]() { SendPacket_UpdateClientState(); });
+    COND_HOOK(OnPresentFileSelect, isConnected, [&]() {
+        ResetFullSync();
+        SendPacket_UpdateClientState();
+    });
 
     COND_ID_HOOK(ShouldActorInit, ACTOR_PLAYER, isConnected, [&](void* actorRef, bool* should) {
         Actor* actor = (Actor*)actorRef;

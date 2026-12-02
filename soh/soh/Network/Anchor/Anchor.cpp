@@ -1,4 +1,6 @@
 #include <nlohmann/json.hpp>
+#include <cmath>
+#include <type_traits>
 
 #include "Anchor.h"
 #include "soh/Enhancements/nametag.h"
@@ -23,9 +25,7 @@ void Anchor::Enable() {
 void Anchor::Disable() {
     Network::Disable();
 
-    fullSyncSceneOwner = 0;
-    fullSyncSceneEpoch = 0;
-    fullSyncPollFrames = 0;
+    ResetFullSync();
     clients.clear();
     RefreshClientActors();
 }
@@ -132,6 +132,8 @@ void Anchor::ProcessIncomingPacketQueue() {
             // packetType here is a string so we can't use a switch statement
             if (packetType == "FULLSYNC_SCENE_AUTHORITY")
                 HandlePacket_FullSyncAuthority(payload);
+            else if (packetType == "FULLSYNC_GOHMA_STATE" || packetType == "FULLSYNC_GOHMA_HIT")
+                HandlePacket_FullSyncGohma(payload, packetType == "FULLSYNC_GOHMA_HIT");
             else if (packetType == ALL_CLIENT_STATE)
                 HandlePacket_AllClientState(payload);
             else if (packetType == DAMAGE_PLAYER)
@@ -253,35 +255,228 @@ bool Anchor::IsSaveLoaded() {
     return true;
 }
 
- // Experimental authority discovery. This is diagnostic only: no actor
- // behavior is changed until a replication adapter has been implemented.
+// FullSync game-thread state. Leases time out rather than freezing actors
+// indefinitely when the server or current scene owner disappears.
+void Anchor::ResetFullSync() {
+    fullSyncSceneOwner = 0;
+    fullSyncSceneEpoch = 0;
+    fullSyncPollFrames = 19;
+    fullSyncLeaseAge = 1000;
+    fullSyncGohmaAge = 1000;
+    fullSyncScene = -1;
+    fullSyncRoom = -1;
+    fullSyncSeed = 0;
+    fullSyncGohmaHits = {};
+}
+
 void Anchor::PollFullSyncAuthority() {
     if (!IsSaveLoaded() || !roomState.syncItemsAndFlags ||
         !CVarGetInteger(CVAR_REMOTE_ANCHOR("FullSyncAuthority"), 0)) {
-        fullSyncSceneOwner = 0;
-        fullSyncSceneEpoch = 0;
-        fullSyncPollFrames = 0;
+        ResetFullSync();
         return;
     }
-    if (++fullSyncPollFrames < 120) {
-        return;
+    if (fullSyncScene != gPlayState->sceneNum || fullSyncRoom != gPlayState->roomCtx.curRoom.num) {
+        ResetFullSync();
+        fullSyncScene = gPlayState->sceneNum;
+        fullSyncRoom = gPlayState->roomCtx.curRoom.num;
     }
+    if (fullSyncLeaseAge < 1000) ++fullSyncLeaseAge;
+    if (fullSyncGohmaAge < 1000) ++fullSyncGohmaAge;
+    if (++fullSyncPollFrames < 20) return;
     fullSyncPollFrames = 0;
     SendPacket_UpdateClientState();
     SendJsonToRemote({ { "type", "FULLSYNC_REQUEST_SCENE_AUTHORITY" }, { "quiet", true } });
 }
 
 void Anchor::HandlePacket_FullSyncAuthority(const nlohmann::json& payload) {
-    if (!IsSaveLoaded() || !CVarGetInteger(CVAR_REMOTE_ANCHOR("FullSyncAuthority"), 0) ||
-        payload.at("version").get<int>() != 1) {
-        return;
-    }
+    if (!IsSaveLoaded() || !roomState.syncItemsAndFlags ||
+        !CVarGetInteger(CVAR_REMOTE_ANCHOR("FullSyncAuthority"), 0) ||
+        payload.at("version").get<int>() != 1) return;
     const auto localState = PrepClientState();
     if (payload.at("scene") != localState.at("sceneNum") ||
         payload.at("room") != localState.at("curRoomNum") ||
-        payload.at("seed") != localState.at("seed")) {
+        payload.at("seed") != localState.at("seed")) return;
+    const auto owner = payload.at("owner").get<uint64_t>();
+    const auto epoch = payload.at("epoch").get<uint64_t>();
+    if (owner != fullSyncSceneOwner || epoch != fullSyncSceneEpoch) {
+        fullSyncGohmaAge = 1000;
+        fullSyncGohmaHits = {};
+    }
+    fullSyncScene = gPlayState->sceneNum;
+    fullSyncRoom = gPlayState->roomCtx.curRoom.num;
+    fullSyncSeed = payload.at("seed").get<uint32_t>();
+    fullSyncSceneOwner = owner;
+    fullSyncSceneEpoch = epoch;
+    fullSyncLeaseAge = 0;
+}
+
+int Anchor::FullSyncRole(PlayState* play) {
+    if (!isConnected || !play || play != gPlayState || !IsSaveLoaded() ||
+        !roomState.syncItemsAndFlags || !CVarGetInteger(CVAR_REMOTE_ANCHOR("FullSyncAuthority"), 0) ||
+        !fullSyncSceneOwner || !ownClientId || fullSyncLeaseAge > 80 ||
+        fullSyncScene != play->sceneNum || fullSyncRoom != play->roomCtx.curRoom.num) return FULLSYNC_LOCAL;
+    return fullSyncSceneOwner == ownClientId ? FULLSYNC_OWNER : FULLSYNC_REPLICA;
+}
+
+bool Anchor::FullSyncScopeMatches(const nlohmann::json& payload) {
+    return FullSyncRole(gPlayState) != FULLSYNC_LOCAL &&
+           payload.at("version") == 1 && payload.at("scene") == fullSyncScene &&
+           payload.at("room") == fullSyncRoom && payload.at("seed") == fullSyncSeed &&
+           payload.at("epoch") == fullSyncSceneEpoch;
+}
+
+nlohmann::json Anchor::MakeFullSyncPacket(const char* kind) {
+    return { { "type", kind }, { "version", 1 }, { "scene", fullSyncScene },
+             { "room", fullSyncRoom }, { "seed", fullSyncSeed }, { "epoch", fullSyncSceneEpoch },
+             { "quiet", true } };
+}
+
+// Parse only finite, bounded numbers; never deserialize arbitrary actor memory.
+template <typename T>
+static bool ReadFullSyncNumber(const nlohmann::json& j, T& value, double low, double high) {
+    if (!j.is_number()) return false;
+    if constexpr (std::is_integral_v<T>) {
+        if (!j.is_number_integer()) return false;
+    }
+    const double n = j.get<double>();
+    if (!std::isfinite(n) || n < low || n > high) return false;
+    value = static_cast<T>(n);
+    return true;
+}
+
+template <typename T, size_t N>
+static bool ReadFullSyncArray(const nlohmann::json& j, T (&values)[N], double low, double high) {
+    if (!j.is_array() || j.size() != N) return false;
+    for (size_t i = 0; i < N; ++i) {
+        if (!ReadFullSyncNumber(j.at(i), values[i], low, high)) return false;
+    }
+    return true;
+}
+
+void Anchor::PublishGohma(PlayState* play, const FullSyncGohmaState& s) {
+    if (FullSyncRole(play) != FULLSYNC_OWNER) return;
+    auto packet = MakeFullSyncPacket("FULLSYNC_GOHMA_STATE");
+    packet["state"] = {
+        { "phase", s.phase },
+        { "health", s.health },
+        { "actionState", s.actionState },
+        { "framesUntilNextAction", s.framesUntilNextAction },
+        { "timer", s.timer },
+        { "patienceTimer", s.patienceTimer },
+        { "invincibilityFrames", s.invincibilityFrames },
+        { "eyeClosedTimer", s.eyeClosedTimer },
+        { "sfxFaintTimer", s.sfxFaintTimer },
+        { "visualState", s.visualState },
+        { "eyeState", s.eyeState },
+        { "eyeLidBottomRotX", s.eyeLidBottomRotX },
+        { "eyeLidTopRotX", s.eyeLidTopRotX },
+        { "eyeIrisRotX", s.eyeIrisRotX },
+        { "eyeIrisRotY", s.eyeIrisRotY },
+        { "spawnGohmasActionTimer", s.spawnGohmasActionTimer },
+        { "childrenGohmaState", s.childrenGohmaState },
+        { "tailLimbsScaleTimers", s.tailLimbsScaleTimers },
+        { "worldRot", s.worldRot },
+        { "shapeRot", s.shapeRot },
+        { "joints", s.joints },
+        { "position", s.position },
+        { "speedXZ", s.speedXZ },
+        { "velocityY", s.velocityY },
+        { "gravity", s.gravity },
+        { "animationFrame", s.animationFrame },
+        { "animationSpeed", s.animationSpeed },
+        { "currentAnimFrameCount", s.currentAnimFrameCount },
+        { "eyeIrisScaleX", s.eyeIrisScaleX },
+        { "eyeIrisScaleY", s.eyeIrisScaleY },
+        { "tailLimbsScale", s.tailLimbsScale },
+        { "mainEnvColor", s.mainEnvColor },
+        { "eyeEnvColor", s.eyeEnvColor },
+    };
+    SendJsonToRemote(packet);
+}
+
+void Anchor::HandlePacket_FullSyncGohma(const nlohmann::json& payload, bool hit) {
+    if (!FullSyncScopeMatches(payload)) return;
+    const auto sender = payload.at("clientId").get<uint64_t>();
+    if (hit) {
+        if (FullSyncRole(gPlayState) != FULLSYNC_OWNER || sender == ownClientId ||
+            fullSyncGohmaHits.size() >= 16) return;
+        u32 flags = 0;
+        if (ReadFullSyncNumber(payload.at("flags"), flags, 1, 4294967295.0)) fullSyncGohmaHits.push(flags);
         return;
     }
-    fullSyncSceneOwner = payload.at("owner").get<uint64_t>();
-    fullSyncSceneEpoch = payload.at("epoch").get<uint64_t>();
+    if (FullSyncRole(gPlayState) != FULLSYNC_REPLICA || sender != fullSyncSceneOwner) return;
+    FullSyncGohmaState s{};
+    const auto& state = payload.at("state");
+    if (!ReadFullSyncNumber(state.at("phase"), s.phase, 1, 17)) return;
+    if (!ReadFullSyncNumber(state.at("health"), s.health, 0, 127)) return;
+    if (!ReadFullSyncNumber(state.at("actionState"), s.actionState, 0, 200)) return;
+    if (!ReadFullSyncNumber(state.at("framesUntilNextAction"), s.framesUntilNextAction, 0, 1500)) return;
+    if (!ReadFullSyncNumber(state.at("timer"), s.timer, 0, 1500)) return;
+    if (!ReadFullSyncNumber(state.at("patienceTimer"), s.patienceTimer, 0, 1500)) return;
+    if (!ReadFullSyncNumber(state.at("invincibilityFrames"), s.invincibilityFrames, 0, 1500)) return;
+    if (!ReadFullSyncNumber(state.at("eyeClosedTimer"), s.eyeClosedTimer, 0, 1500)) return;
+    if (!ReadFullSyncNumber(state.at("sfxFaintTimer"), s.sfxFaintTimer, 0, 1500)) return;
+    if (!ReadFullSyncNumber(state.at("visualState"), s.visualState, 0, 5)) return;
+    if (!ReadFullSyncNumber(state.at("eyeState"), s.eyeState, 0, 2)) return;
+    if (!ReadFullSyncNumber(state.at("eyeLidBottomRotX"), s.eyeLidBottomRotX, -32768, 32767)) return;
+    if (!ReadFullSyncNumber(state.at("eyeLidTopRotX"), s.eyeLidTopRotX, -32768, 32767)) return;
+    if (!ReadFullSyncNumber(state.at("eyeIrisRotX"), s.eyeIrisRotX, -32768, 32767)) return;
+    if (!ReadFullSyncNumber(state.at("eyeIrisRotY"), s.eyeIrisRotY, -32768, 32767)) return;
+    if (!ReadFullSyncNumber(state.at("spawnGohmasActionTimer"), s.spawnGohmasActionTimer, 0, 1500)) return;
+    if (!ReadFullSyncArray(state.at("childrenGohmaState"), s.childrenGohmaState, -1, 1)) return;
+    if (!ReadFullSyncArray(state.at("tailLimbsScaleTimers"), s.tailLimbsScaleTimers, -32768, 32767)) return;
+    if (!ReadFullSyncArray(state.at("worldRot"), s.worldRot, -32768, 32767)) return;
+    if (!ReadFullSyncArray(state.at("shapeRot"), s.shapeRot, -32768, 32767)) return;
+    if (!ReadFullSyncArray(state.at("joints"), s.joints, -32768, 32767)) return;
+    if (!ReadFullSyncArray(state.at("position"), s.position, -100000, 100000)) return;
+    if (!ReadFullSyncNumber(state.at("speedXZ"), s.speedXZ, -1000, 1000)) return;
+    if (!ReadFullSyncNumber(state.at("velocityY"), s.velocityY, -1000, 1000)) return;
+    if (!ReadFullSyncNumber(state.at("gravity"), s.gravity, -100, 100)) return;
+    if (!ReadFullSyncNumber(state.at("animationFrame"), s.animationFrame, 0, 2000)) return;
+    if (!ReadFullSyncNumber(state.at("animationSpeed"), s.animationSpeed, -20, 20)) return;
+    if (!ReadFullSyncNumber(state.at("currentAnimFrameCount"), s.currentAnimFrameCount, 0, 2000)) return;
+    if (!ReadFullSyncNumber(state.at("eyeIrisScaleX"), s.eyeIrisScaleX, 0, 10)) return;
+    if (!ReadFullSyncNumber(state.at("eyeIrisScaleY"), s.eyeIrisScaleY, 0, 10)) return;
+    if (!ReadFullSyncArray(state.at("tailLimbsScale"), s.tailLimbsScale, 0, 10)) return;
+    if (!ReadFullSyncArray(state.at("mainEnvColor"), s.mainEnvColor, 0, 255)) return;
+    if (!ReadFullSyncArray(state.at("eyeEnvColor"), s.eyeEnvColor, 0, 255)) return;
+    fullSyncGohmaSnapshot = s;
+    fullSyncGohmaAge = 0;
+}
+
+bool Anchor::ReadGohma(PlayState* play, FullSyncGohmaState& state) {
+    if (FullSyncRole(play) != FULLSYNC_REPLICA || fullSyncGohmaAge > 40) return false;
+    state = fullSyncGohmaSnapshot;
+    return true;
+}
+
+void Anchor::SendGohmaHit(PlayState* play, u32 flags) {
+    if (FullSyncRole(play) != FULLSYNC_REPLICA || fullSyncGohmaAge > 40 || !flags) return;
+    auto packet = MakeFullSyncPacket("FULLSYNC_GOHMA_HIT");
+    packet["flags"] = flags;
+    packet["damage"] = 0; // Owner resolves damage using its native collision rules.
+    SendJsonToRemote(packet);
+}
+
+bool Anchor::PopGohmaHit(PlayState* play, u32& flags) {
+    if (FullSyncRole(play) != FULLSYNC_OWNER || fullSyncGohmaHits.empty()) return false;
+    flags = fullSyncGohmaHits.front();
+    fullSyncGohmaHits.pop();
+    return true;
+}
+
+extern "C" int FullSyncGohma_Role(PlayState* play) {
+    return Anchor::Instance ? Anchor::Instance->FullSyncRole(play) : FULLSYNC_LOCAL;
+}
+extern "C" void FullSyncGohma_Publish(PlayState* play, const FullSyncGohmaState* state) {
+    if (Anchor::Instance && state) Anchor::Instance->PublishGohma(play, *state);
+}
+extern "C" int FullSyncGohma_Read(PlayState* play, FullSyncGohmaState* state) {
+    return Anchor::Instance && state && Anchor::Instance->ReadGohma(play, *state);
+}
+extern "C" void FullSyncGohma_SendHit(PlayState* play, u32 flags) {
+    if (Anchor::Instance) Anchor::Instance->SendGohmaHit(play, flags);
+}
+extern "C" int FullSyncGohma_PopHit(PlayState* play, u32* flags) {
+    return Anchor::Instance && flags && Anchor::Instance->PopGohmaHit(play, *flags);
 }
