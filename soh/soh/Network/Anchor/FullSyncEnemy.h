@@ -35,6 +35,8 @@ typedef struct {
     s16 shapeRot[3];
     s16 joints[96];
     s16 spheres[32];
+    // Two optional native cylinders; each contains registration, flags, effects and dimensions.
+    s16 cylinders[24];
     s16 custom[12];
     f32 position[3];
     f32 focus[3];
@@ -68,6 +70,17 @@ void FullSyncEnemy_ForwardCollisions(PlayState* play, Actor* actor, ColliderJntS
 void FullSyncEnemy_RegisterColliders(PlayState* play, ColliderJntSph* collider, const FullSyncEnemyState* state);
 int FullSyncEnemy_InjectHit(PlayState* play, Actor* actor, ColliderJntSph* collider, ColliderInfo* synthetic);
 void FullSyncEnemy_ClearInjectedHit(ColliderJntSph* collider, ColliderInfo* synthetic);
+int FullSyncEnemy_CaptureCylinder(PlayState* play, Actor* actor, SkelAnime* skel, ColliderCylinder* cylinder,
+                                  FullSyncEnemyState* state);
+int FullSyncEnemy_ApplyCylinder(PlayState* play, Actor* actor, SkelAnime* skel, ColliderCylinder* cylinder,
+                                const FullSyncEnemyState* state, AnimationHeader* animation);
+void FullSyncEnemy_CaptureExtraCylinder(PlayState* play, ColliderCylinder* cylinder, FullSyncEnemyState* state, int slot);
+void FullSyncEnemy_ApplyExtraCylinder(PlayState* play, ColliderCylinder* cylinder, const FullSyncEnemyState* state, int slot);
+void FullSyncEnemy_ForwardCylinder(PlayState* play, Actor* actor, ColliderCylinder* cylinder, int element);
+int FullSyncEnemy_InjectCylinder(PlayState* play, Actor* actor, ColliderCylinder* cylinder, ColliderInfo* synthetic);
+void FullSyncEnemy_ClearCylinder(ColliderCylinder* cylinder, ColliderInfo* synthetic);
+int FullSyncEnemy_InjectMulti(PlayState* play, Actor* actor, ColliderJntSph* spheres, ColliderCylinder* body,
+                              ColliderCylinder* tail, ColliderInfo* synthetic);
 int FullSyncEnemy_PopContact(PlayState* play, Actor* actor);
 
 #ifdef __cplusplus
