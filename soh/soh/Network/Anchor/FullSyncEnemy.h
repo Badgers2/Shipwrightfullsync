@@ -85,6 +85,8 @@ int FullSyncEnemy_InjectCylinder(PlayState* play, Actor* actor, ColliderCylinder
 void FullSyncEnemy_ClearCylinder(ColliderCylinder* cylinder, ColliderInfo* synthetic);
 int FullSyncEnemy_InjectMulti(PlayState* play, Actor* actor, ColliderJntSph* spheres, ColliderCylinder* body,
                               ColliderCylinder* tail, ColliderInfo* synthetic);
+int FullSyncEnemy_InjectCylinderPointers(PlayState* play, Actor* actor, ColliderCylinder** cylinders, int count,
+                                         ColliderInfo* synthetic);
 int FullSyncEnemy_InjectCylinderArray(PlayState* play, Actor* actor, ColliderCylinder* cylinders, int count,
                                       ColliderInfo* synthetic);
 void FullSyncEnemy_SendContact(PlayState* play, Actor* actor, int bounced);

@@ -100,6 +100,7 @@ typedef struct EnTest {
     /* 0x810 */ ColliderCylinder bodyCollider;
     /* 0x85C */ ColliderQuad swordCollider;
     /* 0x8DC */ ColliderCylinder shieldCollider;
+    u8 fullSyncWasReplica;
 } EnTest; // size = 0x928
 
 typedef enum {

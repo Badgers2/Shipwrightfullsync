@@ -1051,7 +1051,9 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
          (type == ACTOR_EN_TEST && (s.phase > 25 || s.animation > 15 || s.limbCount != 61 || s.elementCount != 1 ||
              s.params < 0 || s.params > 3 || s.custom[0] < 0 || s.custom[0] > 24 ||
              s.custom[1] < 0 || s.custom[1] > 5 || s.custom[2] < -1 || s.custom[2] > 1 ||
-             s.custom[3] < 0 || s.custom[3] > 40 || s.custom[4] < 0 || s.custom[4] > 15)) ||
+             s.custom[3] < 0 || s.custom[3] > 40 || s.custom[4] < 0 || s.custom[4] > 15 ||
+             s.custom[5] < 0 || s.custom[5] > 255 || s.custom[14] < 0 || s.custom[14] > 15 ||
+             s.customFloat[3] < 0 || s.customFloat[3] > 4)) ||
          (type == ACTOR_EN_DODONGO && (s.phase > 8 || s.animation > 7 || s.limbCount != 31 || s.elementCount != 6 ||
              s.custom[0] < 0 || s.custom[0] > 8 || s.custom[3] < 0 || s.custom[3] > 36 ||
              s.custom[5] < 0 || s.custom[5] > 15)))) return;
@@ -1626,4 +1628,17 @@ extern "C" void FullSyncEnemy_ClearArmor(ColliderTris* armor, ColliderInfo* synt
             armor->base.acFlags &= ~(AC_HIT | AC_BOUNCED);
         }
     }
+}
+
+extern "C" int FullSyncEnemy_InjectCylinderPointers(PlayState* play, Actor* actor, ColliderCylinder** cylinders,
+                                                    int count, ColliderInfo* synthetic) {
+    if (!synthetic || !cylinders || count < 1 || count > 6 || FullSyncEnemy_Role(play, actor) != FULLSYNC_OWNER)
+        return false;
+    for (int i = 0; i < count; ++i)
+        if (!cylinders[i] || (cylinders[i]->base.acFlags & (AC_HIT | AC_BOUNCED))) return false;
+    FullSyncEnemyHit hit{};
+    if (!Anchor::Instance->PopEnemyHit(play, FullSyncMapActor_Id(play, actor), actor->id, hit) ||
+        hit.element < 0 || hit.element >= count) return false;
+    auto* cy = cylinders[hit.element];
+    return InjectEnemyNative(actor, &cy->base, &cy->info, hit.flags, synthetic);
 }
