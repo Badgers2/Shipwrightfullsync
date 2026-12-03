@@ -5,6 +5,7 @@
  */
 
 #include "z_en_st.h"
+#include "soh/Network/Anchor/FullSyncEnemy.h"
 #include "objects/object_st/object_st.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 
@@ -1007,10 +1008,150 @@ void EnSt_StartOnCeilingOrGround(EnSt* this, PlayState* play) {
     }
 }
 
+
+static EnStActionFunc sEnStSyncActions[] = { EnSt_StartOnCeilingOrGround, EnSt_WaitOnCeiling, EnSt_WaitOnGround, EnSt_LandOnGround, EnSt_MoveToGround, EnSt_ReturnToCeiling, EnSt_BounceAround, EnSt_FinishBouncing, EnSt_Die };
+static AnimationHeader* sEnStSyncAnimations[] = { &object_st_Anim_000304, &object_st_Anim_005B98, &object_st_Anim_0055A8 };
+
+static void EnSt_FullSyncPublish(EnSt* this, PlayState* play, int removed) {
+    FullSyncEnemyState state = { 0 };
+    if (!FullSyncEnemy_Capture(play, &this->actor, &this->skelAnime, &this->colSph, &state)) return;
+    state.phase = FULLSYNC_ENEMY_REMOVED;
+    if (!removed) {
+        state.phase = 0;
+        int found = false;
+        for (int i = 0; i < ARRAY_COUNT(sEnStSyncActions); ++i)
+            if (this->actionFunc == sEnStSyncActions[i]) state.phase = i + 1;
+        for (int i = 0; i < ARRAY_COUNT(sEnStSyncAnimations); ++i) {
+            if (this->skelAnime.animation == sEnStSyncAnimations[i]) {
+                state.animation = i;
+                found = true;
+                break;
+            }
+        }
+        if (!state.phase || !found) return;
+    } else {
+        state.health = 0;
+        state.at = state.ac = state.oc = 0;
+    }
+    for (int i = 0; i < 6; ++i) {
+        FullSyncEnemy_CaptureExtraCylinder(play, &this->colCylinder[i], &state, i);
+        if (removed) state.cylinders[i * 12] = 0;
+    }
+    state.custom[0] = this->initalYaw;
+    state.custom[1] = this->deathYawTarget;
+    state.custom[2] = this->groundBounces;
+    state.custom[3] = this->animFrames;
+    state.custom[4] = this->swayTimer;
+    state.custom[5] = this->setTargetYawTimer;
+    state.custom[6] = this->rotAwayTimer;
+    state.custom[7] = this->rotTowardsTimer;
+    state.custom[8] = this->takeDamageSpinTimer;
+    state.custom[9] = this->stunTimer;
+    state.custom[10] = this->invulnerableTimer;
+    state.custom[11] = this->sfxTimer;
+    state.custom[12] = this->gaveDamageSpinTimer;
+    state.custom[13] = this->finishDeathTimer;
+    state.custom[14] = this->deathTimer;
+    state.custom[15] = this->playSwayFlag;
+    state.custom[16] = this->teethR;
+    state.custom[17] = this->teethG;
+    state.custom[18] = this->teethB;
+    state.custom[19] = this->absPrevSwayAngle;
+    state.custom[20] = this->swayAngle;
+    state.customFloat[0] = this->ceilingPos.x;
+    state.customFloat[1] = this->ceilingPos.y;
+    state.customFloat[2] = this->ceilingPos.z;
+    FullSyncEnemy_Publish(play, &this->actor, &state);
+}
+
+static void EnSt_FullSyncReplica(EnSt* this, PlayState* play) {
+    FullSyncEnemyState state;
+    if (!FullSyncEnemy_Read(play, &this->actor, &state)) return;
+    if (state.phase == FULLSYNC_ENEMY_REMOVED) {
+        Actor_Kill(&this->actor);
+        return;
+    }
+    if (state.phase < 1 || state.phase > ARRAY_COUNT(sEnStSyncActions) ||
+        state.animation < 0 || state.animation >= ARRAY_COUNT(sEnStSyncAnimations)) return;
+    // Process local contact damage before restoring the authoritative pose.
+    // It must never damage the authority's player as a side effect.
+    if (this->fullSyncContactCooldown > 0) --this->fullSyncContactCooldown;
+    if (this->fullSyncContactCooldown == 0 && state.custom[9] == 0 && state.custom[8] == 0 &&
+        state.custom[12] == 0 && EnSt_CheckHitLink(this, play)) {
+        this->fullSyncContactCooldown = 30;
+        FullSyncEnemy_SendContact(play, &this->actor, false);
+    }
+    for (int i = 3; i < 6; ++i) this->colCylinder[i].base.ocFlags2 &= ~OC2_HIT_PLAYER;
+    // Preserve native front shield precedence.
+    if (this->colCylinder[2].base.acFlags & AC_HIT) {
+        this->colCylinder[0].base.acFlags &= ~AC_HIT;
+        this->colCylinder[1].base.acFlags &= ~AC_HIT;
+    } else if (this->colCylinder[0].base.acFlags & AC_HIT) {
+        this->colCylinder[1].base.acFlags &= ~AC_HIT;
+    }
+    for (int i = 0; i < 3; ++i) FullSyncEnemy_ForwardCylinder(play, &this->actor, &this->colCylinder[i], i);
+    if (!FullSyncEnemy_Apply(play, &this->actor, &this->skelAnime, &this->colSph, &state,
+                            sEnStSyncAnimations[state.animation])) return;
+    this->actionFunc = sEnStSyncActions[state.phase - 1];
+    this->initalYaw = state.custom[0];
+    this->deathYawTarget = state.custom[1];
+    this->groundBounces = state.custom[2];
+    this->animFrames = state.custom[3];
+    this->swayTimer = state.custom[4];
+    this->setTargetYawTimer = state.custom[5];
+    this->rotAwayTimer = state.custom[6];
+    this->rotTowardsTimer = state.custom[7];
+    this->takeDamageSpinTimer = state.custom[8];
+    this->stunTimer = state.custom[9];
+    this->invulnerableTimer = state.custom[10];
+    this->sfxTimer = state.custom[11];
+    this->gaveDamageSpinTimer = state.custom[12];
+    this->finishDeathTimer = state.custom[13];
+    this->deathTimer = state.custom[14];
+    this->playSwayFlag = state.custom[15];
+    this->teethR = state.custom[16];
+    this->teethG = state.custom[17];
+    this->teethB = state.custom[18];
+    this->absPrevSwayAngle = state.custom[19];
+    this->swayAngle = state.custom[20];
+    this->ceilingPos.x = state.customFloat[0];
+    this->ceilingPos.y = state.customFloat[1];
+    this->ceilingPos.z = state.customFloat[2];
+    Actor_UpdateBgCheckInfo(play, &this->actor, 0.0f, 0.0f, 0.0f, 4);
+    // Recompute the front/rear selection for this player's actual angle.
+    int acOpen = (state.cylinders[0] | state.cylinders[12] | state.cylinders[24]) & 2;
+    for (int i = 0; i < 3; ++i) state.cylinders[i * 12] &= ~2;
+    for (int i = 0; i < 6; ++i)
+        FullSyncEnemy_ApplyExtraCylinder(play, &this->colCylinder[i], &state, i);
+    if (acOpen) {
+        this->actor.yawTowardsPlayer = Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor);
+        EnSt_CheckBodyStickHit(this, play);
+        EnSt_SetBodyCylinderAC(this, play);
+        EnSt_SetLegsCylinderAC(this, play);
+    }
+}
+
 void EnSt_Update(Actor* thisx, PlayState* play) {
     EnSt* this = (EnSt*)thisx;
     s32 pad;
     Color_RGBA8 color = { 0, 0, 0, 0 };
+    int role = FullSyncEnemy_Role(play, thisx);
+    if (role == FULLSYNC_REPLICA) {
+        EnSt_FullSyncReplica(this, play);
+        return;
+    }
+    ColliderInfo synthetic = { 0 };
+    int injected = false;
+    if (role == FULLSYNC_OWNER) {
+        FullSyncEnemy_UpdateTarget(play, thisx);
+        if (FullSyncEnemy_PopContact(play, thisx) && !this->stunTimer && !this->takeDamageSpinTimer &&
+            !this->gaveDamageSpinTimer && thisx->colChkInfo.health) {
+            this->gaveDamageSpinTimer = 30;
+            if (!this->swayTimer) Audio_PlayActorSound2(thisx, NA_SE_EN_STALTU_ROLL);
+        }
+        if (!this->invulnerableTimer && !this->takeDamageSpinTimer && !play->actorCtx.unk_02)
+            injected = FullSyncEnemy_InjectCylinderArray(play, thisx, this->colCylinder, 3, &synthetic);
+    }
 
     if (this->actor.flags & ACTOR_FLAG_ATTACHED_TO_ARROW) {
         SkelAnime_Update(&this->skelAnime);
@@ -1051,6 +1192,11 @@ void EnSt_Update(Actor* thisx, PlayState* play) {
         EnSt_UpdateCylinders(this, play);
         Actor_SetFocus(&this->actor, 0.0f);
     }
+    if (injected) {
+        for (int i = 0; i < 3; ++i) FullSyncEnemy_ClearCylinder(&this->colCylinder[i], &synthetic);
+    }
+    if (role == FULLSYNC_OWNER && (thisx->update == NULL || (play->gameplayFrames & 1) == 0))
+        EnSt_FullSyncPublish(this, play, thisx->update == NULL);
 }
 
 s32 EnSt_OverrideLimbDraw(PlayState* play, s32 limbIndex, Gfx** dListP, Vec3f* pos, Vec3s* rot, void* thisx) {

@@ -850,7 +850,7 @@ extern "C" int FullSyncKeese_PopContact(PlayState* play, Actor* actor) {
 
 static bool FullSyncEnemyType(s16 type) {
     return type == ACTOR_EN_TITE || type == ACTOR_EN_DEKUBABA || type == ACTOR_EN_CROW ||
-           type == ACTOR_EN_BILI || type == ACTOR_EN_WF;
+           type == ACTOR_EN_BILI || type == ACTOR_EN_WF || type == ACTOR_EN_ST;
 }
 static uint64_t FullSyncEnemyKey(u32 id, s16 type) {
     return (static_cast<uint64_t>(static_cast<u16>(type)) << 32) | id;
@@ -932,7 +932,9 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
         auto& entry = fullSyncEnemies.at(key);
         if (entry.age > 40 || entry.state.phase == FULLSYNC_ENEMY_REMOVED) return;
         if (kind == "FULLSYNC_ENEMY_CONTACT") {
-            if (entry.state.at && payload.at("bounced").is_boolean())
+            const bool skullContact = type == ACTOR_EN_ST &&
+                ((entry.state.cylinders[36] | entry.state.cylinders[48] | entry.state.cylinders[60]) & 4);
+            if ((entry.state.at || skullContact) && payload.at("bounced").is_boolean())
                 entry.contact = payload.at("bounced").get<bool>() ? 2 : 1;
             return;
         }
@@ -948,6 +950,14 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
             if (type == ACTOR_EN_WF && (hit.element == 4 || hit.element == 5)) {
                 const int offset = (hit.element - 4) * 12;
                 enabled = (entry.state.cylinders[offset] & 2) && (entry.state.cylinders[offset + 3] & 1);
+            }
+            // Skulltula chooses its front/back AC surface per local player.
+            // The authority may face a different player, so accept either
+            // side while the native AC window is open.
+            if (type == ACTOR_EN_ST && hit.element >= 0 && hit.element <= 2) {
+                const int offset = hit.element * 12;
+                enabled = ((entry.state.cylinders[0] | entry.state.cylinders[12] |
+                            entry.state.cylinders[24]) & 2) && (entry.state.cylinders[offset + 3] & 1);
             }
             if (enabled) entry.hits.push(hit);
         }
@@ -983,7 +993,7 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
     if (!ReadFullSyncArray(state.at("shapeRot"), s.shapeRot, -32768, 32767)) return;
     if (!ReadFullSyncArray(state.at("joints"), s.joints, -32768, 32767)) return;
     if (!ReadFullSyncArray(state.at("spheres"), s.spheres, -32768, 32767)) return;
-    if ((type == ACTOR_EN_BILI || type == ACTOR_EN_WF) && !state.contains("cylinders")) return;
+    if ((type == ACTOR_EN_BILI || type == ACTOR_EN_WF || type == ACTOR_EN_ST) && !state.contains("cylinders")) return;
     if (state.contains("cylinders") && !ReadFullSyncArray(state.at("cylinders"), s.cylinders, -32768, 32767)) return;
     if (!ReadFullSyncArray(state.at("custom"), s.custom, -32768, 32767)) return;
     if (!ReadFullSyncArray(state.at("position"), s.position, -100000, 100000)) return;
@@ -1018,8 +1028,11 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
              s.params < 0 || s.params > 1 || s.custom[0] < 0 || s.custom[0] > 15 ||
              s.custom[1] < 0 || s.custom[1] > 1000 || s.custom[2] < -1 || s.custom[2] > 1 ||
              s.custom[3] < 0 || s.custom[3] > 3 || s.custom[4] < 0 || s.custom[4] > 40 ||
-             s.custom[5] < 0 || s.custom[5] > 15)))) return;
-    for (int slot = 0; slot < 2; ++slot) {
+             s.custom[5] < 0 || s.custom[5] > 15)) ||
+         (type == ACTOR_EN_ST && (s.phase > 9 || s.animation > 2 || s.limbCount != 30 || s.elementCount != 1 ||
+             s.custom[15] < 0 || s.custom[15] > 1 || s.custom[16] < 0 || s.custom[16] > 255 ||
+             s.custom[17] < 0 || s.custom[17] > 255 || s.custom[18] < 0 || s.custom[18] > 255)))) return;
+    for (int slot = 0; slot < 6; ++slot) {
         const s16* cy = &s.cylinders[slot * 12];
         if (cy[0] < 0 || cy[0] > 7 || cy[1] < 0 || cy[1] > 15 || cy[2] < 0 || cy[2] > 13 ||
             cy[3] < 0 || cy[3] > 7 || cy[4] < 0 || cy[4] > 255 || cy[5] < 0 || cy[5] > 255 ||
@@ -1343,7 +1356,7 @@ extern "C" int FullSyncEnemy_PopContact(PlayState* play, Actor* actor) {
 
 extern "C" void FullSyncEnemy_CaptureExtraCylinder(PlayState* play, ColliderCylinder* cylinder,
                                                    FullSyncEnemyState* s, int slot) {
-    if (!s || !cylinder || slot < 0 || slot > 1) return;
+    if (!s || !cylinder || slot < 0 || slot > 5) return;
     s16* cy = &s->cylinders[slot * 12];
     for (int i = 0; i < play->colChkCtx.colATCount; ++i)
         if (play->colChkCtx.colAT[i] == &cylinder->base) cy[0] |= 1;
@@ -1369,7 +1382,7 @@ extern "C" void FullSyncEnemy_CaptureExtraCylinder(PlayState* play, ColliderCyli
 
 extern "C" void FullSyncEnemy_ApplyExtraCylinder(PlayState* play, ColliderCylinder* cylinder,
                                                  const FullSyncEnemyState* s, int slot) {
-    if (!s || !cylinder || slot < 0 || slot > 1) return;
+    if (!s || !cylinder || slot < 0 || slot > 5) return;
     const s16* cy = &s->cylinders[slot * 12];
     cylinder->base.atFlags = (cylinder->base.atFlags & ~AT_ON) | ((cy[1] & 1) ? AT_ON : 0);
     cylinder->base.acFlags = (cylinder->base.acFlags & ~(AC_ON | AC_HARD)) |
@@ -1467,4 +1480,26 @@ extern "C" int FullSyncEnemy_InjectMulti(PlayState* play, Actor* actor, Collider
         return InjectEnemyNative(actor, &spheres->base, &spheres->elements[hit.element].info, hit.flags, synthetic);
     ColliderCylinder* target = hit.element == 4 ? body : hit.element == 5 ? tail : nullptr;
     return target && InjectEnemyNative(actor, &target->base, &target->info, hit.flags, synthetic);
+}
+
+extern "C" int FullSyncEnemy_InjectCylinderArray(PlayState* play, Actor* actor, ColliderCylinder* cylinders,
+                                                 int count, ColliderInfo* synthetic) {
+    if (!synthetic || !cylinders || count < 1 || count > 6 ||
+        FullSyncEnemy_Role(play, actor) != FULLSYNC_OWNER) return false;
+    for (int i = 0; i < count; ++i) if (cylinders[i].base.acFlags & AC_HIT) return false;
+    FullSyncEnemyHit hit{};
+    if (!Anchor::Instance->PopEnemyHit(play, FullSyncMapActor_Id(play, actor), actor->id, hit) ||
+        hit.element < 0 || hit.element >= count) return false;
+    ColliderCylinder* cy = &cylinders[hit.element];
+    // A remote stick attack can use a different native stick swing filter.
+    // It has already passed collision detection on the replica.
+    const u32 oldMask = cy->info.bumper.dmgFlags;
+    if (actor->id == ACTOR_EN_ST && (hit.flags & 2)) cy->info.bumper.dmgFlags |= 2;
+    const bool injected = InjectEnemyNative(actor, &cy->base, &cy->info, hit.flags, synthetic);
+    cy->info.bumper.dmgFlags = oldMask;
+    return injected;
+}
+extern "C" void FullSyncEnemy_SendContact(PlayState* play, Actor* actor, int bounced) {
+    if (FullSyncEnemy_Role(play, actor) == FULLSYNC_REPLICA)
+        Anchor::Instance->SendEnemyContact(play, FullSyncMapActor_Id(play, actor), actor->id, bounced != 0);
 }

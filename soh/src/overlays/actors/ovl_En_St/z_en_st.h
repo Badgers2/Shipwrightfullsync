@@ -45,6 +45,8 @@ typedef struct EnSt {
     /* 0x0410 */ s16 swayAngle;
     /* 0x0412 */ Vec3s jointTable[30];
     /* 0x04C6 */ Vec3s morphTable[30];
+    // Local contact cooldown; never replicated as player health.
+    s16 fullSyncContactCooldown;
 } EnSt; // size = 0x057C
 
 #endif

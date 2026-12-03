@@ -36,9 +36,9 @@ typedef struct {
     s16 shapeRot[3];
     s16 joints[96];
     s16 spheres[32];
-    // Two optional native cylinders; each contains registration, flags, effects and dimensions.
-    s16 cylinders[24];
-    s16 custom[12];
+    // Up to six native cylinders: registration, flags, effects and dimensions.
+    s16 cylinders[72];
+    s16 custom[24];
     f32 position[3];
     f32 focus[3];
     f32 scale[3];
@@ -82,6 +82,9 @@ int FullSyncEnemy_InjectCylinder(PlayState* play, Actor* actor, ColliderCylinder
 void FullSyncEnemy_ClearCylinder(ColliderCylinder* cylinder, ColliderInfo* synthetic);
 int FullSyncEnemy_InjectMulti(PlayState* play, Actor* actor, ColliderJntSph* spheres, ColliderCylinder* body,
                               ColliderCylinder* tail, ColliderInfo* synthetic);
+int FullSyncEnemy_InjectCylinderArray(PlayState* play, Actor* actor, ColliderCylinder* cylinders, int count,
+                                      ColliderInfo* synthetic);
+void FullSyncEnemy_SendContact(PlayState* play, Actor* actor, int bounced);
 int FullSyncEnemy_PopContact(PlayState* play, Actor* actor);
 
 #ifdef __cplusplus
