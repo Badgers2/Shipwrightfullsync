@@ -1,4 +1,6 @@
 #include "z_en_dekubaba.h"
+#include "soh/Network/Anchor/FullSyncEnemy.h"
+#include <libultraship/bridge/consolevariablebridge.h>
 #include "objects/object_dekubaba/object_dekubaba.h"
 #include "objects/gameplay_keep/gameplay_keep.h"
 #include "overlays/effects/ovl_Effect_Ss_Hahen/z_eff_ss_hahen.h"
@@ -228,6 +230,9 @@ void EnDekubaba_Init(Actor* thisx, PlayState* play) {
     s32 i;
 
     Actor_ProcessInitChain(&this->actor, sInitChain);
+    if (CVarGetInteger(CVAR_REMOTE_ANCHOR("FullSyncAuthority"), 0)) {
+        this->actor.flags |= ACTOR_FLAG_UPDATE_CULLING_DISABLED;
+    }
     ActorShape_Init(&this->actor.shape, 0.0f, ActorShadow_DrawCircle, 22.0f);
     SkelAnime_Init(play, &this->skelAnime, &gDekuBabaSkel, &gDekuBabaFastChompAnim, this->jointTable, this->morphTable,
                    8);
@@ -485,7 +490,7 @@ void EnDekubaba_Wait(EnDekubaba* this, PlayState* play) {
 }
 
 void EnDekubaba_Grow(EnDekubaba* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Actor* target = FullSyncEnemy_Target(play, &this->actor);
     f32 headDistHorizontal;
     f32 headDistVertical;
     f32 headShiftX;
@@ -529,7 +534,7 @@ void EnDekubaba_Grow(EnDekubaba* this, PlayState* play) {
     }
 
     if (this->timer < 10) {
-        Math_ApproachS(&this->actor.shape.rot.y, Math_Vec3f_Yaw(&this->actor.home.pos, &player->actor.world.pos), 2,
+        Math_ApproachS(&this->actor.shape.rot.y, Math_Vec3f_Yaw(&this->actor.home.pos, &target->world.pos), 2,
                        0xE38);
         if (headShiftZ) {} // One way of fake-matching
     }
@@ -544,7 +549,7 @@ void EnDekubaba_Grow(EnDekubaba* this, PlayState* play) {
                              1, HAHEN_OBJECT_DEFAULT, 10, NULL);
 
     if (this->timer == 0) {
-        if (Math_Vec3f_DistXZ(&this->actor.home.pos, &player->actor.world.pos) < 240.0f * this->size) {
+        if (Math_Vec3f_DistXZ(&this->actor.home.pos, &target->world.pos) < 240.0f * this->size) {
             EnDekubaba_SetupPrepareLunge(this);
         } else {
             EnDekubaba_SetupRetract(this);
@@ -625,7 +630,7 @@ void EnDekubaba_UpdateHeadPosition(EnDekubaba* this) {
 }
 
 void EnDekubaba_DecideLunge(EnDekubaba* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Actor* target = FullSyncEnemy_Target(play, &this->actor);
 
     SkelAnime_Update(&this->skelAnime);
     if (Animation_OnFrame(&this->skelAnime, 0.0f) || Animation_OnFrame(&this->skelAnime, 12.0f)) {
@@ -640,7 +645,7 @@ void EnDekubaba_DecideLunge(EnDekubaba* this, PlayState* play) {
         this->timer--;
     }
 
-    Math_ApproachS(&this->actor.shape.rot.y, Math_Vec3f_Yaw(&this->actor.home.pos, &player->actor.world.pos), 2,
+    Math_ApproachS(&this->actor.shape.rot.y, Math_Vec3f_Yaw(&this->actor.home.pos, &target->world.pos), 2,
                    (this->timer % 5) * 0x222);
 
     if (this->timer < 10) {
@@ -663,7 +668,7 @@ void EnDekubaba_DecideLunge(EnDekubaba* this, PlayState* play) {
 
     EnDekubaba_UpdateHeadPosition(this);
 
-    if (240.0f * this->size < Math_Vec3f_DistXZ(&this->actor.home.pos, &player->actor.world.pos)) {
+    if (240.0f * this->size < Math_Vec3f_DistXZ(&this->actor.home.pos, &target->world.pos)) {
         EnDekubaba_SetupRetract(this);
     } else if ((this->timer == 0) || (this->actor.xzDistToPlayer < 80.0f * this->size)) {
         EnDekubaba_SetupPrepareLunge(this);
@@ -730,14 +735,14 @@ void EnDekubaba_Lunge(EnDekubaba* this, PlayState* play) {
 }
 
 void EnDekubaba_PrepareLunge(EnDekubaba* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Actor* target = FullSyncEnemy_Target(play, &this->actor);
 
     if (this->timer != 0) {
         this->timer--;
     }
 
     Math_SmoothStepToS(&this->actor.shape.rot.x, 0x1800, 2, 0xE38, 0x71C);
-    Math_ApproachS(&this->actor.shape.rot.y, Math_Vec3f_Yaw(&this->actor.home.pos, &player->actor.world.pos), 2, 0xE38);
+    Math_ApproachS(&this->actor.shape.rot.y, Math_Vec3f_Yaw(&this->actor.home.pos, &target->world.pos), 2, 0xE38);
     Math_ScaledStepToS(&this->stemSectionAngle[0], 0xAAA, 0x444);
     Math_ScaledStepToS(&this->stemSectionAngle[1], -0x4718, 0x888);
     Math_ScaledStepToS(&this->stemSectionAngle[2], -0x6AA4, 0x888);
@@ -1115,17 +1120,119 @@ void EnDekubaba_UpdateDamage(EnDekubaba* this, PlayState* play) {
     }
 }
 
+
+static EnDekubabaActionFunc sEnDekubabaSyncActions[] = {
+    EnDekubaba_Wait,
+    EnDekubaba_Grow,
+    EnDekubaba_Retract,
+    EnDekubaba_DecideLunge,
+    EnDekubaba_Lunge,
+    EnDekubaba_PrepareLunge,
+    EnDekubaba_PullBack,
+    EnDekubaba_Recover,
+    EnDekubaba_Hit,
+    EnDekubaba_StunnedVertical,
+    EnDekubaba_Sway,
+    EnDekubaba_PrunedSomersault,
+    EnDekubaba_ShrinkDie,
+    EnDekubaba_DeadStickDrop,
+};
+
+static AnimationHeader* sEnDekubabaSyncAnimations[] = {
+    &gDekuBabaFastChompAnim,
+    &gDekuBabaPauseChompAnim,
+};
+
+static void EnDekubaba_FullSyncPublish(EnDekubaba* this, PlayState* play, int removed) {
+    FullSyncEnemyState state = { 0 };
+    if (!FullSyncEnemy_Capture(play, &this->actor, &this->skelAnime, &this->collider, &state)) return;
+    state.phase = FULLSYNC_ENEMY_REMOVED;
+    if (!removed) {
+        state.phase = 0;
+        for (int i = 0; i < ARRAY_COUNT(sEnDekubabaSyncActions); ++i) {
+            if (this->actionFunc == sEnDekubabaSyncActions[i]) {
+                state.phase = i + 1;
+                break;
+            }
+        }
+        if (!state.phase) return;
+        int animFound = false;
+        for (int i = 0; i < ARRAY_COUNT(sEnDekubabaSyncAnimations); ++i) {
+            if (this->skelAnime.animation == sEnDekubabaSyncAnimations[i]) {
+                state.animation = i;
+                animFound = true;
+                break;
+            }
+        }
+        if (!animFound) return;
+    } else {
+        state.health = 0;
+        state.at = state.ac = state.oc = 0;
+    }
+    state.custom[0] = this->timer;
+    state.custom[1] = this->targetSwayAngle;
+    for (int i = 0; i < 3; ++i) state.custom[2 + i] = this->stemSectionAngle[i];
+    state.customFloat[0] = this->actor.shape.shadowScale;
+    FullSyncEnemy_Publish(play, &this->actor, &state);
+}
+
+static void EnDekubaba_FullSyncReplica(EnDekubaba* this, PlayState* play) {
+    FullSyncEnemyState state;
+    FullSyncEnemy_ForwardCollisions(play, &this->actor, &this->collider);
+    if (!FullSyncEnemy_Read(play, &this->actor, &state) || state.params != this->actor.params) return;
+    if (state.phase == FULLSYNC_ENEMY_REMOVED) {
+        Actor_Kill(&this->actor);
+        return;
+    }
+    if (state.phase < 1 || state.phase > ARRAY_COUNT(sEnDekubabaSyncActions) ||
+        state.animation < 0 || state.animation >= ARRAY_COUNT(sEnDekubabaSyncAnimations)) return;
+    if (!FullSyncEnemy_Apply(play, &this->actor, &this->skelAnime, &this->collider, &state,
+                            sEnDekubabaSyncAnimations[state.animation])) return;
+    this->actionFunc = sEnDekubabaSyncActions[state.phase - 1];
+    this->timer = state.custom[0];
+    this->targetSwayAngle = state.custom[1];
+    for (int i = 0; i < 3; ++i) this->stemSectionAngle[i] = state.custom[2 + i];
+    this->actor.shape.shadowScale = state.customFloat[0];
+    // A pruned Baba becomes a miscellaneous stick actor. Preserve its
+    // category transition so it stops blocking the native room-clear logic.
+    if (state.phase == 14 && this->actor.category == ACTORCAT_ENEMY) {
+        Actor_ChangeCategory(play, &play->actorCtx, &this->actor, ACTORCAT_MISC);
+    }
+    if (state.phase != 14) {
+        Actor_UpdateBgCheckInfo(play, &this->actor, 0.0f, 0.0f, 0.0f, 4);
+        if (this->boundFloor == NULL) this->boundFloor = this->actor.floorPoly;
+    }
+    FullSyncEnemy_RegisterColliders(play, &this->collider, &state);
+}
+
 void EnDekubaba_Update(Actor* thisx, PlayState* play) {
     s32 pad;
     EnDekubaba* this = (EnDekubaba*)thisx;
-
-    if (this->collider.base.atFlags & AT_HIT) {
+    int role = FullSyncEnemy_Role(play, thisx);
+    if (role == FULLSYNC_REPLICA) {
+        EnDekubaba_FullSyncReplica(this, play);
+        return;
+    }
+    ColliderInfo synthetic = { 0 };
+    int injected = false;
+    int remoteContact = 0;
+    if (role == FULLSYNC_OWNER) {
+        FullSyncEnemy_UpdateTarget(play, thisx);
+        remoteContact = FullSyncEnemy_PopContact(play, thisx);
+        injected = FullSyncEnemy_InjectHit(play, thisx, &this->collider, &synthetic);
+    }
+    if ((this->collider.base.atFlags & AT_HIT) || (remoteContact && this->actionFunc == EnDekubaba_Lunge)) {
         this->collider.base.atFlags &= ~AT_HIT;
         EnDekubaba_SetupRecover(this);
     }
 
     EnDekubaba_UpdateDamage(this, play);
+    if (injected) FullSyncEnemy_ClearInjectedHit(&this->collider, &synthetic);
     this->actionFunc(this, play);
+    if (role == FULLSYNC_OWNER && thisx->update == NULL) {
+        EnDekubaba_FullSyncPublish(this, play, true);
+        return;
+    }
 
     if (this->actionFunc == EnDekubaba_PrunedSomersault) {
         Actor_MoveXZGravity(&this->actor);
@@ -1148,6 +1255,7 @@ void EnDekubaba_Update(Actor* thisx, PlayState* play) {
     if (this->actionFunc != EnDekubaba_DeadStickDrop) {
         CollisionCheck_SetOC(play, &play->colChkCtx, &this->collider.base);
     }
+    if (role == FULLSYNC_OWNER && (play->gameplayFrames & 1) == 0) EnDekubaba_FullSyncPublish(this, play, false);
 }
 
 // Draw functions

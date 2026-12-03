@@ -8,10 +8,16 @@
 #include <spdlog/spdlog.h>
 #include <queue>
 #include <mutex>
+#include <vector>
+#include <chrono>
 
 extern "C" {
 #include "variables.h"
 #include "z64.h"
+#include "FullSyncGohma.h"
+#include "FullSyncDodongo.h"
+#include "FullSyncKeese.h"
+#include "FullSyncEnemy.h"
 }
 
 void DummyPlayer_Init(Actor* actor, PlayState* play);
@@ -30,6 +36,8 @@ typedef struct {
     uint32_t seed;
     bool isSaveLoaded;
     bool isGameComplete;
+    bool fullSync = false;
+    uint32_t fullSyncPoseAge = 1000;
     s16 sceneNum;
     s8 curRoomNum;
     s32 entranceIndex;
@@ -77,6 +85,79 @@ class Anchor : public Network {
     bool justLoadedSave = false;
     bool isHandlingUpdateTeamState = false;
     bool isProcessingIncomingPacket = false;
+    // Progression is staged for one game frame, then held across native
+    // cutscenes and their scene transitions. Only the origin runs the script.
+    std::vector<nlohmann::json> fullSyncCutsceneProgress;
+    bool fullSyncCutsceneSnapshotPending = false;
+    bool fullSyncCutsceneFlushing = false;
+    bool fullSyncCutsceneHolding = false;
+    int fullSyncCutsceneFile = -1;
+    u32 fullSyncCutsceneSeed = 0;
+    std::string fullSyncCutsceneTeam;
+    int fullSyncCutsceneIdleFrames = 0;
+    u32 fullSyncCutsceneSerial = 0;
+    bool fullSyncCutsceneSending = false;
+    int fullSyncCutsceneSendScene = -1;
+    int fullSyncCutsceneSendRoom = -1;
+    int fullSyncCutsceneSendLayer = -1;
+    int fullSyncCutsceneSendAge = -1;
+    u32 fullSyncCutsceneFrame = 0;
+    struct CutsceneView {
+        u32 sender = 0;
+        u32 serial = 0;
+        int scene = -1, room = -1, layer = -1, age = -1;
+        u32 seed = 0;
+        Vec3f eye{}, at{}, up{};
+        f32 fov = 60.0f;
+        std::chrono::steady_clock::time_point received{};
+    } fullSyncCutsceneView;
+    std::map<u32, u32> fullSyncCutsceneDismissed;
+    bool FullSyncCutsceneEnabled();
+    bool StageFullSyncCutsceneProgress(const nlohmann::json& payload);
+    void HandlePacket_FullSyncCutscene(const nlohmann::json& payload);
+    void ResetFullSyncCutscene();
+    void ResetFullSyncCutsceneView();
+    uint32_t fullSyncPollFrames = 0;
+    uint32_t fullSyncLeaseAge = 1000;
+    uint32_t fullSyncGohmaAge = 1000;
+    int fullSyncScene = -1;
+    int fullSyncRoom = -1;
+    uint32_t fullSyncSeed = 0;
+    FullSyncGohmaState fullSyncGohmaSnapshot{};
+    std::queue<u32> fullSyncGohmaHits;
+    FullSyncLarvaState fullSyncLarvae[3]{};
+    uint32_t fullSyncLarvaAges[3]{1000, 1000, 1000};
+    std::queue<u32> fullSyncLarvaHits[3];
+    FullSyncDodongoState fullSyncDodongoSnapshot{};
+    uint32_t fullSyncDodongoAge = 1000;
+    std::queue<FullSyncDodongoHit> fullSyncDodongoHits;
+    std::queue<Vec3f> fullSyncDodongoBombs;
+    void HandlePacket_FullSyncDodongo(const nlohmann::json& payload, const std::string& kind);
+    struct KeeseReplica {
+        FullSyncKeeseState state{};
+        uint32_t age = 1000;
+        std::queue<u32> hits;
+        bool contact = false;
+    };
+    std::map<u32, KeeseReplica> fullSyncKeese;
+    void HandlePacket_FullSyncKeese(const nlohmann::json& payload, const std::string& kind);
+    struct EnemyReplica {
+        FullSyncEnemyState state{};
+        uint32_t age = 1000;
+        std::queue<FullSyncEnemyHit> hits;
+        std::queue<FullSyncEnemyBomb> bombs;
+        int contact = 0; // 1 = body hit, 2 = shield bounce
+    };
+    std::map<uint64_t, EnemyReplica> fullSyncEnemies;
+    void HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std::string& kind);
+    void ResetFullSyncCombat();
+    void HandlePacket_FullSyncLarva(const nlohmann::json& payload, bool hit);
+    void ResetFullSync();
+    bool FullSyncScopeMatches(const nlohmann::json& payload);
+    nlohmann::json MakeFullSyncPacket(const char* kind);
+    void HandlePacket_FullSyncGohma(const nlohmann::json& payload, bool hit);
+    void PollFullSyncAuthority();
+    void HandlePacket_FullSyncAuthority(const nlohmann::json& payload);
     std::queue<nlohmann::json> incomingPacketQueue;
     std::mutex incomingPacketQueueMutex;
     std::queue<nlohmann::json> outgoingPacketQueue;
@@ -103,6 +184,8 @@ class Anchor : public Network {
     void HandlePacket_ServerMessage(nlohmann::json payload);
     void HandlePacket_SetCheckStatus(nlohmann::json payload);
     void HandlePacket_SetFlag(nlohmann::json payload);
+    void SendFullSyncTempFlag(s16 scene, s16 type, s16 flag, bool set);
+    void HandlePacket_FullSyncTempFlag(const nlohmann::json& payload);
     void HandlePacket_TeleportTo(nlohmann::json payload);
     void HandlePacket_UnsetFlag(nlohmann::json payload);
     void HandlePacket_UpdateBeansCount(nlohmann::json payload);
@@ -113,6 +196,43 @@ class Anchor : public Network {
 
   public:
     uint32_t ownClientId;
+    uint64_t fullSyncSceneOwner = 0;
+    uint64_t fullSyncSceneEpoch = 0;
+    void TickFullSyncCutscene(PlayState* play);
+    bool FullSyncCutsceneBlockInput(PlayState* play, bool cancel);
+    bool FullSyncCutsceneGetView(PlayState* play, Vec3f& eye, Vec3f& at, Vec3f& up, f32& fov);
+    int FullSyncRole(PlayState* play);
+    Actor* FullSyncTarget(PlayState* play, Actor* source);
+    void PublishEnemy(PlayState* play, u32 id, s16 type, const FullSyncEnemyState& state);
+    bool ReadEnemy(PlayState* play, u32 id, s16 type, FullSyncEnemyState& state);
+    void SendEnemyHit(PlayState* play, u32 id, s16 type, int element, u32 flags);
+    bool PopEnemyHit(PlayState* play, u32 id, s16 type, FullSyncEnemyHit& hit);
+    void SendEnemyContact(PlayState* play, u32 id, s16 type, bool bounced);
+    int PopEnemyContact(PlayState* play, u32 id, s16 type);
+    u32 fullSyncNextBombRequest = 0;
+    u32 SendEnemyBomb(PlayState* play, u32 id, s16 type, const Vec3f& position);
+    bool PopEnemyBomb(PlayState* play, u32 id, s16 type, FullSyncEnemyBomb& bomb);
+    bool EnemyBombAccepted(const FullSyncEnemyState& state, u32 request) const;
+    void PublishKeese(PlayState* play, u32 id, const FullSyncKeeseState& state);
+    bool ReadKeese(PlayState* play, u32 id, FullSyncKeeseState& state);
+    void SendKeeseHit(PlayState* play, u32 id, u32 flags);
+    bool PopKeeseHit(PlayState* play, u32 id, u32& flags);
+    void SendKeeseContact(PlayState* play, u32 id);
+    bool PopKeeseContact(PlayState* play, u32 id);
+    void PublishGohma(PlayState* play, const FullSyncGohmaState& state);
+    bool ReadGohma(PlayState* play, FullSyncGohmaState& state);
+    void SendGohmaHit(PlayState* play, u32 flags);
+    bool PopGohmaHit(PlayState* play, u32& flags);
+    void PublishLarva(PlayState* play, int child, const FullSyncLarvaState& state);
+    bool ReadLarva(PlayState* play, int child, FullSyncLarvaState& state);
+    void SendLarvaHit(PlayState* play, int child, u32 flags);
+    bool PopLarvaHit(PlayState* play, int child, u32& flags);
+    void PublishDodongo(PlayState* play, const FullSyncDodongoState& state);
+    bool ReadDodongo(PlayState* play, FullSyncDodongoState& state);
+    void SendDodongoHit(PlayState* play, int limb, u32 flags);
+    bool PopDodongoHit(PlayState* play, FullSyncDodongoHit& hit);
+    void SendDodongoBomb(PlayState* play, const Vec3f& position);
+    bool PopDodongoBomb(PlayState* play, Vec3f& position);
     inline static const std::string clientVersion = (char*)gGitCommitHash;
 
     // Packet types //

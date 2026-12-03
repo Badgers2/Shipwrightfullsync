@@ -5,6 +5,7 @@
  */
 
 #include "z_en_tite.h"
+#include "soh/Network/Anchor/FullSyncEnemy.h"
 #include "overlays/actors/ovl_En_Encount1/z_en_encount1.h"
 #include "overlays/effects/ovl_Effect_Ss_Dead_Sound/z_eff_ss_dead_sound.h"
 #include "vt.h"
@@ -449,7 +450,7 @@ void EnTite_TurnTowardPlayer(EnTite* this, PlayState* play) {
     if ((this->actor.params == TEKTITE_BLUE) && (this->actor.bgCheckFlags & 0x20)) {
         this->actor.world.pos.y += this->actor.yDistToWater;
     }
-    angleToPlayer = Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor) - this->actor.world.rot.y;
+    angleToPlayer = Actor_WorldYawTowardActor(&this->actor, FullSyncEnemy_Target(play, &this->actor)) - this->actor.world.rot.y;
     if (angleToPlayer > 0) {
         turnVelocity = (angleToPlayer / 42.0f) + 10.0f;
         this->actor.world.rot.y += (turnVelocity * 2);
@@ -888,17 +889,131 @@ void EnTite_CheckDamage(Actor* thisx, PlayState* play) {
     }
 }
 
+
+static EnTiteActionFunc sEnTiteSyncActions[] = {
+    EnTite_Idle,
+    EnTite_Attack,
+    EnTite_TurnTowardPlayer,
+    EnTite_MoveTowardPlayer,
+    EnTite_Recoil,
+    EnTite_Stunned,
+    EnTite_DeathCry,
+    EnTite_FallApart,
+    EnTite_FlipOnBack,
+    EnTite_FlipUpright,
+};
+
+static AnimationHeader* sEnTiteSyncAnimations[] = {
+    &object_tite_Anim_0012E4,
+    &object_tite_Anim_00083C,
+    &object_tite_Anim_0004F8,
+    &object_tite_Anim_00069C,
+    &object_tite_Anim_000A14,
+    &object_tite_Anim_000C70,
+};
+
+static void EnTite_FullSyncPublish(EnTite* this, PlayState* play, int removed) {
+    FullSyncEnemyState state = { 0 };
+    if (!FullSyncEnemy_Capture(play, &this->actor, &this->skelAnime, &this->collider, &state)) return;
+    state.phase = FULLSYNC_ENEMY_REMOVED;
+    if (!removed) {
+        state.phase = 0;
+        for (int i = 0; i < ARRAY_COUNT(sEnTiteSyncActions); ++i) {
+            if (this->actionFunc == sEnTiteSyncActions[i]) {
+                state.phase = i + 1;
+                break;
+            }
+        }
+        if (!state.phase) return;
+        int animFound = false;
+        for (int i = 0; i < ARRAY_COUNT(sEnTiteSyncAnimations); ++i) {
+            if (this->skelAnime.animation == sEnTiteSyncAnimations[i]) {
+                state.animation = i;
+                animFound = true;
+                break;
+            }
+        }
+        if (!animFound) return;
+    } else {
+        state.health = 0;
+        state.at = state.ac = state.oc = 0;
+    }
+    state.custom[0] = this->action;
+    state.custom[1] = this->flipState;
+    state.custom[2] = this->actionVar1;
+    state.custom[3] = this->actionVar2;
+    state.custom[4] = this->damageEffect;
+    state.custom[5] = this->spawnIceTimer;
+    state.custom[6] = this->unk_2DC;
+    FullSyncEnemy_Publish(play, &this->actor, &state);
+}
+
+static void EnTite_FullSyncReplica(EnTite* this, PlayState* play) {
+    FullSyncEnemyState state;
+    FullSyncEnemy_ForwardCollisions(play, &this->actor, &this->collider);
+    if (!FullSyncEnemy_Read(play, &this->actor, &state) || state.params != this->actor.params) return;
+    if (state.phase == FULLSYNC_ENEMY_REMOVED) {
+        Actor_Kill(&this->actor);
+        return;
+    }
+    if (state.phase < 1 || state.phase > ARRAY_COUNT(sEnTiteSyncActions) ||
+        state.animation < 0 || state.animation >= ARRAY_COUNT(sEnTiteSyncAnimations)) return;
+    if (!FullSyncEnemy_Apply(play, &this->actor, &this->skelAnime, &this->collider, &state,
+                            sEnTiteSyncAnimations[state.animation])) return;
+    this->actionFunc = sEnTiteSyncActions[state.phase - 1];
+    this->action = state.custom[0];
+    this->flipState = state.custom[1];
+    this->actionVar1 = state.custom[2];
+    this->actionVar2 = state.custom[3];
+    this->damageEffect = state.custom[4];
+    this->spawnIceTimer = state.custom[5];
+    this->unk_2DC = state.custom[6];
+    // A takeover in FallApart needs local BodyBreak allocation. Re-enter
+    // DeathCry rather than copying the owner's temporary allocation pointers.
+    if (state.phase == 8 && this->bodyBreak.val == BODYBREAK_STATUS_FINISHED) {
+        this->action = TEKTITE_DEATH_CRY;
+        this->actionFunc = EnTite_DeathCry;
+    }
+    Actor_UpdateBgCheckInfo(play, &this->actor, 25.0f, 40.0f, 20.0f, this->unk_2DC);
+    FullSyncEnemy_RegisterColliders(play, &this->collider, &state);
+}
+
 void EnTite_Update(Actor* thisx, PlayState* play) {
     EnTite* this = (EnTite*)thisx;
     char pad[0x4];
     CollisionPoly* floorPoly;
     WaterBox* waterBox;
     f32 waterSurfaceY;
+    int role = FullSyncEnemy_Role(play, thisx);
+    if (role == FULLSYNC_REPLICA) {
+        EnTite_FullSyncReplica(this, play);
+        return;
+    }
 
+    ColliderInfo synthetic = { 0 };
+    int injected = false;
+    if (role == FULLSYNC_OWNER) {
+        FullSyncEnemy_UpdateTarget(play, thisx);
+        int contact = FullSyncEnemy_PopContact(play, thisx);
+        if (contact && this->actionFunc == EnTite_Attack && this->vAttackState == TEKTITE_MID_LUNGE &&
+            !(this->collider.base.atFlags & AT_HIT)) {
+            this->collider.base.atFlags |= AT_HIT;
+            if (contact == 2) this->collider.base.atFlags |= AT_BOUNCED;
+            this->collider.base.at = NULL;
+        }
+        injected = FullSyncEnemy_InjectHit(play, thisx, &this->collider, &synthetic);
+        // The native death animation requires drawing to collect body parts.
+        if (thisx->colChkInfo.health == 0) thisx->flags |= ACTOR_FLAG_DRAW_CULLING_DISABLED;
+    }
     EnTite_CheckDamage(thisx, play);
+    if (injected) FullSyncEnemy_ClearInjectedHit(&this->collider, &synthetic);
     // Stay still if hit by immunity damage type this frame
     if (thisx->colChkInfo.damageEffect != 0xE) {
         this->actionFunc(this, play);
+        if (role == FULLSYNC_OWNER && thisx->update == NULL) {
+            EnTite_FullSyncPublish(this, play, true);
+            return;
+        }
         Actor_MoveXZGravity(thisx);
         Actor_UpdateBgCheckInfo(play, thisx, 25.0f, 40.0f, 20.0f, this->unk_2DC);
         // If on water, snap feet to surface and spawn ripples
@@ -957,6 +1072,7 @@ void EnTite_Update(Actor* thisx, PlayState* play) {
 
     CollisionCheck_SetAC(play, &play->colChkCtx, &this->collider.base);
     CollisionCheck_SetOC(play, &play->colChkCtx, &this->collider.base);
+    if (role == FULLSYNC_OWNER && (play->gameplayFrames & 1) == 0) EnTite_FullSyncPublish(this, play, false);
 }
 
 void EnTite_PostLimbDraw(PlayState* play, s32 limbIndex, Gfx** limbDList, Vec3s* rot, void* thisx) {

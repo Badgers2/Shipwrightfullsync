@@ -5,6 +5,8 @@
  */
 
 #include "z_en_firefly.h"
+#include "soh/Network/Anchor/FullSyncGohma.h"
+#include "soh/Network/Anchor/FullSyncKeese.h"
 #include "objects/object_firefly/object_firefly.h"
 #include "overlays/actors/ovl_Obj_Syokudai/z_obj_syokudai.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
@@ -144,6 +146,9 @@ void EnFirefly_Init(Actor* thisx, PlayState* play) {
     EnFirefly* this = (EnFirefly*)thisx;
 
     Actor_ProcessInitChain(&this->actor, sInitChain);
+    if (CVarGetInteger(CVAR_REMOTE_ANCHOR("FullSyncAuthority"), 0)) {
+        this->actor.flags |= ACTOR_FLAG_UPDATE_CULLING_DISABLED;
+    }
     ActorShape_Init(&this->actor.shape, 0.0f, ActorShadow_DrawCircle, 25.0f);
     SkelAnime_Init(play, &this->skelAnime, &gKeeseSkeleton, &gKeeseFlyAnim, this->jointTable, this->morphTable, 28);
     Collider_InitJntSph(play, &this->collider);
@@ -298,14 +303,14 @@ void EnFirefly_SetupDisturbDiveAttack(EnFirefly* this) {
 }
 
 s32 EnFirefly_ReturnToPerch(EnFirefly* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Actor* target = FullSyncKeese_Target(play, &this->actor);
     f32 distFromHome;
 
     if (this->actor.params != KEESE_NORMAL_PERCH) {
         return 0;
     }
 
-    if (Actor_WorldDistXZToPoint(&player->actor, &this->actor.home.pos) > 300.0f) {
+    if (Actor_WorldDistXZToPoint(target, &this->actor.home.pos) > 300.0f) {
         distFromHome = Actor_WorldDistXYZToPoint(&this->actor, &this->actor.home.pos);
 
         if (distFromHome < 5.0f) {
@@ -455,7 +460,7 @@ void EnFirefly_Die(EnFirefly* this, PlayState* play) {
 }
 
 void EnFirefly_DiveAttack(EnFirefly* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Actor* target = FullSyncKeese_Target(play, &this->actor);
     Vec3f preyPos;
 
     SkelAnime_Update(&this->skelAnime);
@@ -472,9 +477,9 @@ void EnFirefly_DiveAttack(EnFirefly* this, PlayState* play) {
             this->skelAnime.curFrame = 4.0f;
         }
         Math_SmoothStepToS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer, 2, 0xC00, 0x300);
-        preyPos.x = player->actor.world.pos.x;
-        preyPos.y = player->actor.world.pos.y + 20.0f;
-        preyPos.z = player->actor.world.pos.z;
+        preyPos.x = target->world.pos.x;
+        preyPos.y = target->world.pos.y + 20.0f;
+        preyPos.z = target->world.pos.z;
         Math_SmoothStepToS(&this->actor.shape.rot.x, Actor_WorldPitchTowardPoint(&this->actor, &preyPos) + 0x1554, 2,
                            0x400, 0x100);
     } else {
@@ -586,7 +591,7 @@ void EnFirefly_Perch(EnFirefly* this, PlayState* play) {
 }
 
 void EnFirefly_DisturbDiveAttack(EnFirefly* this, PlayState* play) {
-    Player* player = GET_PLAYER(play);
+    Actor* target = FullSyncKeese_Target(play, &this->actor);
     Vec3f preyPos;
 
     SkelAnime_Update(&this->skelAnime);
@@ -598,9 +603,9 @@ void EnFirefly_DisturbDiveAttack(EnFirefly* this, PlayState* play) {
     if (this->timer < 40) {
         Math_ScaledStepToS(&this->actor.shape.rot.x, -0xAAC, 0x100);
     } else {
-        preyPos.x = player->actor.world.pos.x;
-        preyPos.y = player->actor.world.pos.y + 20.0f;
-        preyPos.z = player->actor.world.pos.z;
+        preyPos.x = target->world.pos.x;
+        preyPos.y = target->world.pos.y + 20.0f;
+        preyPos.z = target->world.pos.z;
         Math_ScaledStepToS(&this->actor.shape.rot.x, Actor_WorldPitchTowardPoint(&this->actor, &preyPos) + 0x1554,
                            0x100);
         Math_ScaledStepToS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer, 0x300);
@@ -624,9 +629,25 @@ void EnFirefly_Combust(EnFirefly* this, PlayState* play) {
 void EnFirefly_UpdateDamage(EnFirefly* this, PlayState* play) {
     u8 damageEffect;
 
-    if (this->collider.base.acFlags & AC_HIT) {
+    u32 remoteFlags = 0;
+    s32 localHit = (this->collider.base.acFlags & AC_HIT) != 0;
+    s32 remoteHit = FullSyncKeese_PopHit(play, &this->actor, &remoteFlags);
+    if (localHit || remoteHit) {
         this->collider.base.acFlags &= ~AC_HIT;
-        Actor_SetDropFlag(&this->actor, &this->collider.elements[0].info, 1);
+        if (localHit) {
+            Actor_SetDropFlag(&this->actor, &this->collider.elements[0].info, 1);
+        } else if (this->actor.colChkInfo.health != 0) {
+            // Match native damage-table selection, using the highest set damage flag.
+            s32 index = 0;
+            while (remoteFlags > 1 && index < 31) {
+                remoteFlags >>= 1;
+                ++index;
+            }
+            this->actor.colChkInfo.damage = sDamageTable.table[index] & 0xF;
+            this->actor.colChkInfo.damageEffect = (sDamageTable.table[index] >> 4) & 0xF;
+        } else {
+            return;
+        }
 
         if ((this->actor.colChkInfo.damageEffect != 0) || (this->actor.colChkInfo.damage != 0)) {
             if (Actor_ApplyDamage(&this->actor) == 0) {
@@ -670,11 +691,151 @@ void EnFirefly_UpdateDamage(EnFirefly* this, PlayState* play) {
     }
 }
 
+
+static EnFireflyActionFunc sFullSyncKeeseActions[] = {
+    EnFirefly_FlyIdle,
+    EnFirefly_Fall,
+    EnFirefly_Die,
+    EnFirefly_DiveAttack,
+    EnFirefly_Rebound,
+    EnFirefly_FlyAway,
+    EnFirefly_Stunned,
+    EnFirefly_FrozenFall,
+    EnFirefly_Perch,
+    EnFirefly_DisturbDiveAttack,
+};
+
+static void EnFirefly_FullSyncPublish(EnFirefly* this, PlayState* play, s32 dead) {
+    FullSyncKeeseState s = { 0 };
+    s.phase = dead ? 11 : 0;
+    if (!dead) {
+        for (s32 i = 0; i < 10; ++i) {
+            if (this->actionFunc == sFullSyncKeeseActions[i]) {
+                s.phase = i + 1;
+                break;
+            }
+        }
+        if (!s.phase) return;
+    }
+    s.health = this->actor.colChkInfo.health;
+    s.params = this->actor.params;
+    s.auraType = this->auraType;
+    s.onFire = this->onFire;
+    s.timer = this->timer;
+    s.targetPitch = this->targetPitch;
+    s.colorFilterParams = this->actor.colorFilterParams;
+    s.colorFilterTimer = this->actor.colorFilterTimer;
+    s.naviEnemyId = this->actor.naviEnemyId;
+    s.touchEffect = this->collider.elements[0].info.toucher.effect;
+    s.attention = (this->actor.flags & ACTOR_FLAG_ATTENTION_ENABLED) != 0;
+    s.worldRot[0] = this->actor.world.rot.x;
+    s.shapeRot[0] = this->actor.shape.rot.x;
+    s.position[0] = this->actor.world.pos.x;
+    s.scale[0] = this->actor.scale.x;
+    s.worldRot[1] = this->actor.world.rot.y;
+    s.shapeRot[1] = this->actor.shape.rot.y;
+    s.position[1] = this->actor.world.pos.y;
+    s.scale[1] = this->actor.scale.y;
+    s.worldRot[2] = this->actor.world.rot.z;
+    s.shapeRot[2] = this->actor.shape.rot.z;
+    s.position[2] = this->actor.world.pos.z;
+    s.scale[2] = this->actor.scale.z;
+    for (s32 i = 0; i < 28; ++i) {
+        s.joints[i * 3] = this->jointTable[i].x;
+        s.joints[i * 3 + 1] = this->jointTable[i].y;
+        s.joints[i * 3 + 2] = this->jointTable[i].z;
+    }
+    s.speedXZ = this->actor.speedXZ;
+    s.velocityY = this->actor.velocity.y;
+    s.gravity = this->actor.gravity;
+    s.maxAltitude = this->maxAltitude;
+    s.animationFrame = this->skelAnime.curFrame;
+    s.animationSpeed = this->skelAnime.playSpeed;
+    FullSyncKeese_Publish(play, &this->actor, &s);
+}
+
+static s32 EnFirefly_FullSyncReplica(EnFirefly* this, PlayState* play) {
+    if (FullSyncKeese_Role(play, &this->actor) != FULLSYNC_REPLICA) return false;
+    FullSyncKeeseState s;
+    if (!FullSyncKeese_Read(play, &this->actor, &s)) return true;
+    if (s.phase == 11) {
+        // Only authority creates the random drop. Replicas remove the enemy.
+        Actor_Kill(&this->actor);
+        return true;
+    }
+    if (this->collider.base.acFlags & AC_HIT) {
+        ColliderInfo* hit = this->collider.elements[0].info.acHitInfo;
+        if (hit != NULL && s.health > 0) FullSyncKeese_SendHit(play, &this->actor, hit->toucher.dmgFlags);
+    }
+    this->collider.base.acFlags &= ~AC_HIT;
+    if (this->collider.base.atFlags & AT_HIT) FullSyncKeese_SendContact(play, &this->actor);
+    this->collider.base.atFlags &= ~AT_HIT;
+    if (this->actor.colChkInfo.health > 0 && s.health == 0) {
+        Audio_PlayActorSound2(&this->actor, NA_SE_EN_FFLY_DEAD);
+    }
+    this->actionFunc = sFullSyncKeeseActions[s.phase - 1];
+    this->actor.colChkInfo.health = s.health;
+    this->actor.params = s.params;
+    this->auraType = s.auraType;
+    this->onFire = s.onFire;
+    this->timer = s.timer;
+    this->targetPitch = s.targetPitch;
+    this->actor.colorFilterParams = s.colorFilterParams;
+    this->actor.colorFilterTimer = s.colorFilterTimer;
+    this->actor.naviEnemyId = s.naviEnemyId;
+    this->collider.elements[0].info.toucher.effect = s.touchEffect;
+    if (s.attention) this->actor.flags |= ACTOR_FLAG_ATTENTION_ENABLED;
+    else this->actor.flags &= ~ACTOR_FLAG_ATTENTION_ENABLED;
+    this->actor.world.rot.x = s.worldRot[0];
+    this->actor.shape.rot.x = s.shapeRot[0];
+    this->actor.world.pos.x = s.position[0];
+    this->actor.scale.x = s.scale[0];
+    this->actor.world.rot.y = s.worldRot[1];
+    this->actor.shape.rot.y = s.shapeRot[1];
+    this->actor.world.pos.y = s.position[1];
+    this->actor.scale.y = s.scale[1];
+    this->actor.world.rot.z = s.worldRot[2];
+    this->actor.shape.rot.z = s.shapeRot[2];
+    this->actor.world.pos.z = s.position[2];
+    this->actor.scale.z = s.scale[2];
+    for (s32 i = 0; i < 28; ++i) {
+        this->jointTable[i].x = s.joints[i * 3];
+        this->jointTable[i].y = s.joints[i * 3 + 1];
+        this->jointTable[i].z = s.joints[i * 3 + 2];
+    }
+    this->actor.speedXZ = s.speedXZ;
+    this->actor.velocity.y = s.velocityY;
+    this->actor.gravity = s.gravity;
+    this->maxAltitude = s.maxAltitude;
+    this->skelAnime.curFrame = s.animationFrame;
+    this->skelAnime.playSpeed = s.animationSpeed;
+    Actor_UpdateBgCheckInfo(play, &this->actor, 10.0f, 10.0f, 15.0f, 7);
+    this->collider.elements[0].dim.worldSphere.center.x = this->actor.world.pos.x;
+    this->collider.elements[0].dim.worldSphere.center.y = this->actor.world.pos.y + 10.0f;
+    this->collider.elements[0].dim.worldSphere.center.z = this->actor.world.pos.z;
+    if (s.health && (s.phase == 4 || s.phase == 10))
+        CollisionCheck_SetAT(play, &play->colChkCtx, &this->collider.base);
+    if (s.health) CollisionCheck_SetAC(play, &play->colChkCtx, &this->collider.base);
+    CollisionCheck_SetOC(play, &play->colChkCtx, &this->collider.base);
+    Actor_SetFocus(&this->actor, 10.0f);
+    return true;
+}
+
 void EnFirefly_Update(Actor* thisx, PlayState* play2) {
     EnFirefly* this = (EnFirefly*)thisx;
     PlayState* play = play2;
+    if (EnFirefly_FullSyncReplica(this, play)) return;
+    s32 role = FullSyncKeese_Role(play, &this->actor);
+    s32 remoteContact = FullSyncKeese_PopContact(play, &this->actor);
+    if (role == FULLSYNC_OWNER) {
+        Actor* target = FullSyncKeese_Target(play, &this->actor);
+        this->actor.xzDistToPlayer = Actor_WorldDistXZToActor(&this->actor, target);
+        this->actor.yDistToPlayer = target->world.pos.y - this->actor.world.pos.y;
+        this->actor.yawTowardsPlayer = Actor_WorldYawTowardActor(&this->actor, target);
+    }
 
-    if (this->collider.base.atFlags & AT_HIT) {
+    if ((this->collider.base.atFlags & AT_HIT) ||
+        (remoteContact && (this->actionFunc == EnFirefly_DiveAttack || this->actionFunc == EnFirefly_DisturbDiveAttack))) {
         this->collider.base.atFlags &= ~AT_HIT;
         Audio_PlayActorSound2(&this->actor, NA_SE_EN_FFLY_ATTACK);
         if (this->onFire) {
@@ -688,6 +849,10 @@ void EnFirefly_Update(Actor* thisx, PlayState* play2) {
     EnFirefly_UpdateDamage(this, play);
 
     this->actionFunc(this, play);
+    if (role == FULLSYNC_OWNER && this->actor.update == NULL) {
+        EnFirefly_FullSyncPublish(this, play, true);
+        return;
+    }
 
     if (!(this->actor.flags & ACTOR_FLAG_ATTACHED_TO_ARROW)) {
         if ((this->actor.colChkInfo.health == 0) || (this->actionFunc == EnFirefly_Stunned)) {
@@ -723,6 +888,9 @@ void EnFirefly_Update(Actor* thisx, PlayState* play2) {
     this->actor.focus.pos.y = (10.0f * Math_CosS(this->actor.shape.rot.x)) + this->actor.world.pos.y;
     this->actor.focus.pos.z =
         (10.0f * Math_SinS(this->actor.shape.rot.x) * Math_CosS(this->actor.shape.rot.y)) + this->actor.world.pos.z;
+    if (role == FULLSYNC_OWNER && (play->gameplayFrames & 3) == 0) {
+        EnFirefly_FullSyncPublish(this, play, false);
+    }
 }
 
 s32 EnFirefly_OverrideLimbDraw(PlayState* play, s32 limbIndex, Gfx** dList, Vec3f* pos, Vec3s* rot, void* thisx,

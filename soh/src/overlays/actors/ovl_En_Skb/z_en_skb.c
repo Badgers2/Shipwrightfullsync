@@ -1,4 +1,5 @@
 #include "z_en_skb.h"
+#include "soh/Network/Anchor/FullSyncEnemy.h"
 #include "overlays/actors/ovl_En_Encount1/z_en_encount1.h"
 #include "objects/object_skb/object_skb.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
@@ -261,7 +262,7 @@ void EnSkb_Advance(EnSkb* this, PlayState* play) {
     s32 thisKeyFrame;
     s32 prevKeyFrame;
     f32 playSpeed;
-    Player* player = GET_PLAYER(play);
+    Actor* target = FullSyncEnemy_Target(play, &this->actor);
 
     if ((this->breakFlags != 0) && ((play->gameplayFrames & 0xF) == 0)) {
         this->headlessYawOffset = Rand_CenteredFloat(50000.0f);
@@ -290,7 +291,7 @@ void EnSkb_Advance(EnSkb* this, PlayState* play) {
     }
     // Don't despawn stallchildren during daytime or when a stalchildren walks too far away from his "home" when enemy
     // randomizer is enabled.
-    if ((Math_Vec3f_DistXZ(&this->actor.home.pos, &player->actor.world.pos) > 800.0f || IS_DAY) &&
+    if ((Math_Vec3f_DistXZ(&this->actor.home.pos, &target->world.pos) > 800.0f || IS_DAY) &&
         !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)) {
         func_80AFCF48(this);
     } else if (Actor_IsFacingPlayer(&this->actor, 0x11C7) &&
@@ -498,14 +499,115 @@ void func_80AFD968(EnSkb* this, PlayState* play) {
     }
 }
 
+
+static EnSkbActionFunc sEnSkbSyncActions[] = {
+    func_80AFCE5C, func_80AFCFF0, EnSkb_Advance, EnSkb_SetupAttack,
+    func_80AFD508, func_80AFD59C, func_80AFD6CC, func_80AFD880
+};
+static AnimationHeader* sEnSkbSyncAnimations[] = {
+    &gStalchildUncurlingAnim, &gStalchildWalkingAnim, &gStalchildAttackingAnim,
+    &gStalchildDamagedAnim, &gStalchildDyingAnim
+};
+
+static void EnSkb_FullSyncPublish(EnSkb* this, PlayState* play, int removed) {
+    FullSyncEnemyState state = { 0 };
+    if (!FullSyncEnemy_Capture(play, &this->actor, &this->skelAnime, &this->collider, &state)) return;
+    state.phase = FULLSYNC_ENEMY_REMOVED;
+    if (!removed) {
+        state.phase = 0;
+        int found = false;
+        for (int i = 0; i < ARRAY_COUNT(sEnSkbSyncActions); ++i)
+            if (this->actionFunc == sEnSkbSyncActions[i]) state.phase = i + 1;
+        for (int i = 0; i < ARRAY_COUNT(sEnSkbSyncAnimations); ++i) {
+            if (this->skelAnime.animation == sEnSkbSyncAnimations[i]) {
+                state.animation = i;
+                found = true;
+                break;
+            }
+        }
+        if (!state.phase || !found) return;
+    } else {
+        state.health = 0;
+        state.at = state.ac = state.oc = 0;
+    }
+    state.custom[0] = this->actionState;
+    state.custom[1] = this->setColliderAT;
+    state.custom[2] = this->lastDamageReaction;
+    state.custom[3] = this->breakFlags;
+    state.custom[4] = this->headlessYawOffset;
+    state.customFloat[0] = this->actor.shape.shadowScale;
+    state.customFloat[1] = this->actor.home.pos.x;
+    state.customFloat[2] = this->actor.home.pos.y;
+    state.customFloat[3] = this->actor.home.pos.z;
+    FullSyncEnemy_Publish(play, &this->actor, &state);
+}
+
+static void EnSkb_FullSyncReplica(EnSkb* this, PlayState* play) {
+    FullSyncEnemyState state;
+    FullSyncEnemy_ForwardCollisions(play, &this->actor, &this->collider);
+    if (!FullSyncEnemy_Read(play, &this->actor, &state)) return;
+    if (state.phase == FULLSYNC_ENEMY_REMOVED) {
+        Actor_Kill(&this->actor);
+        return;
+    }
+    if (state.phase < 1 || state.phase > ARRAY_COUNT(sEnSkbSyncActions) ||
+        state.animation < 0 || state.animation >= ARRAY_COUNT(sEnSkbSyncAnimations)) return;
+    if (!FullSyncEnemy_Apply(play, &this->actor, &this->skelAnime, &this->collider, &state,
+                            sEnSkbSyncAnimations[state.animation])) return;
+    this->actionFunc = sEnSkbSyncActions[state.phase - 1];
+    this->actionState = state.custom[0];
+    this->setColliderAT = state.custom[1];
+    this->lastDamageReaction = state.custom[2];
+    // BodyBreak arrays are local allocations. Replicas only mirror visible
+    // head loss; they never claim that native body-part allocation occurred.
+    this->breakFlags = state.custom[3] & 2;
+    this->headlessYawOffset = state.custom[4];
+    this->actor.shape.shadowScale = state.customFloat[0];
+    this->actor.home.pos.x = state.customFloat[1];
+    this->actor.home.pos.y = state.customFloat[2];
+    this->actor.home.pos.z = state.customFloat[3];
+    Actor_UpdateBgCheckInfo(play, &this->actor, 15.0f, 30.0f, 60.0f, 0x1D);
+    FullSyncEnemy_RegisterColliders(play, &this->collider, &state);
+}
+
 void EnSkb_Update(Actor* thisx, PlayState* play) {
     EnSkb* this = (EnSkb*)thisx;
     s32 pad;
-
+    int role = FullSyncEnemy_Role(play, thisx);
+    if (role == FULLSYNC_REPLICA) {
+        this->fullSyncWasReplica = true;
+        EnSkb_FullSyncReplica(this, play);
+        return;
+    }
+    if (this->fullSyncWasReplica) {
+        // Resume a death animation using local body-part storage.
+        if (this->actionFunc == func_80AFD880 && this->bodyBreak.val == BODYBREAK_STATUS_FINISHED) {
+            BodyBreak_Alloc(&this->bodyBreak, 18, play);
+            this->breakFlags |= 4;
+        }
+        this->fullSyncWasReplica = false;
+    }
+    ColliderInfo synthetic = { 0 };
+    int injected = false;
+    if (role == FULLSYNC_OWNER) {
+        FullSyncEnemy_UpdateTarget(play, thisx);
+        int contact = FullSyncEnemy_PopContact(play, thisx);
+        if (contact == 2 && this->setColliderAT && this->actionState == 3)
+            this->collider.base.atFlags |= AT_BOUNCED;
+        if (this->actionState >= 3)
+            injected = FullSyncEnemy_InjectHit(play, thisx, &this->collider, &synthetic);
+        if (this->actionState == 1 || this->breakFlags == 1)
+            thisx->flags |= ACTOR_FLAG_DRAW_CULLING_DISABLED;
+    }
     func_80AFD968(this, play);
+    if (injected) FullSyncEnemy_ClearInjectedHit(&this->collider, &synthetic);
     Actor_MoveXZGravity(&this->actor);
     Actor_UpdateBgCheckInfo(play, &this->actor, 15.0f, 30.0f, 60.0f, 0x1D);
     this->actionFunc(this, play);
+    if (role == FULLSYNC_OWNER && thisx->update == NULL) {
+        EnSkb_FullSyncPublish(this, play, true);
+        return;
+    }
     this->actor.focus.pos = this->actor.world.pos;
     this->actor.focus.pos.y += (3000.0f * this->actor.scale.y);
     if (this->setColliderAT != 0) {
@@ -519,6 +621,8 @@ void EnSkb_Update(Actor* thisx, PlayState* play) {
         }
     }
     CollisionCheck_SetOC(play, &play->colChkCtx, &this->collider.base);
+    if (role == FULLSYNC_OWNER && (play->gameplayFrames & 1) == 0)
+        EnSkb_FullSyncPublish(this, play, false);
 }
 
 s32 EnSkb_OverrideLimbDraw(PlayState* play, s32 limbIndex, Gfx** dList, Vec3f* pos, Vec3s* rot, void* thisx) {

@@ -9,6 +9,8 @@
 #include "objects/object_bdoor/object_bdoor.h"
 #include "soh/ObjectExtension/ObjectExtension.h"
 #include "soh/ObjectExtension/ActorListIndex.h"
+#include "soh/Network/Anchor/FullSyncEnemy.h"
+#include "soh/Network/Anchor/FullSyncKeese.h"
 #include "soh/frame_interpolation.h"
 #include "soh/Enhancements/cosmetics/cosmeticsTypes.h"
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
@@ -2678,7 +2680,9 @@ void Actor_UpdateAll(PlayState* play, ActorContext* actorCtx) {
                 actor->flags &= ~ACTOR_FLAG_SFX_FOR_PLAYER_BODY_HIT;
 
                 if ((DECR(actor->freezeTimer) == 0) &&
-                    (actor->flags & (ACTOR_FLAG_UPDATE_CULLING_DISABLED | ACTOR_FLAG_INSIDE_CULLING_VOLUME))) {
+                    ((actor->flags & (ACTOR_FLAG_UPDATE_CULLING_DISABLED | ACTOR_FLAG_INSIDE_CULLING_VOLUME)) ||
+                     FullSyncEnemy_Role(play, actor) != FULLSYNC_LOCAL ||
+                     (actor->id == ACTOR_EN_FIREFLY && FullSyncKeese_Role(play, actor) != FULLSYNC_LOCAL))) {
                     if (actor == player->focusActor) {
                         actor->isTargeted = true;
                     } else {

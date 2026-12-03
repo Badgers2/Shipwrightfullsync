@@ -37,6 +37,11 @@ typedef struct EnDodongo {
     /* 0x0474 */ ColliderTrisElement trisElements[3];
     /* 0x0588 */ ColliderJntSph colliderBody;
     /* 0x05A8 */ ColliderJntSphElement sphElements[6];
+    Actor* fullSyncPendingBomb;
+    s16 fullSyncBombWait;
+    u32 fullSyncPendingRequest;
+    u32 fullSyncAcceptedSender;
+    u32 fullSyncAcceptedRequest;
 } EnDodongo; // size = 0x0728
 
 typedef enum {

@@ -5,6 +5,7 @@
  */
 
 #include "z_en_test.h"
+#include "soh/Network/Anchor/FullSyncEnemy.h"
 #include "objects/object_sk2/object_sk2.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 
@@ -1702,13 +1703,152 @@ void EnTest_UpdateDamage(EnTest* this, PlayState* play) {
     }
 }
 
+
+static EnTestActionFunc sEnTestSyncActions[] = { EnTest_WaitGround, EnTest_Rise, EnTest_WaitAbove, EnTest_Fall, EnTest_Idle, EnTest_Land, EnTest_WalkAndBlock, func_80860C24, func_80860F84, EnTest_SlashDown, EnTest_SlashDownEnd, EnTest_SlashUp, EnTest_JumpBack, EnTest_Jumpslash, EnTest_JumpUp, EnTest_StopAndBlock, EnTest_IdleFromBlock, func_808621D4, func_80862418, EnTest_Stunned, func_808628C8, func_80863044, func_808633E8, func_8086318C, EnTest_Recoil };
+static AnimationHeader* sEnTestSyncAnimations[] = { &gStalfosMiddleGuardAnim, &gStalfosLandFromLeapAnim, &gStalfosBlockWithShieldAnim, &gStalfosSlowAdvanceAnim, &gStalfosFastAdvanceAnim, &gStalfosSidestepAnim, &gStalfosDownSlashAnim, &gStalfosRecoverFromDownSlashAnim, &gStalfosUpSlashAnim, &gStalfosJumpBackwardsAnim, &gStalfosJumpAnim, &gStalfosJumpslashAnim, &gStalfosFlinchFromHitFrontAnim, &gStalfosFlinchFromHitBehindAnim, &gStalfosFallOverBackwardsAnim, &gStalfosFallOverForwardsAnim };
+
+static void EnTest_FullSyncPublish(EnTest* this, PlayState* play, int removed) {
+    FullSyncEnemyState state = { 0 };
+    if (!FullSyncEnemy_CaptureCylinder(play, &this->actor, &this->skelAnime, &this->bodyCollider, &state)) return;
+    state.phase = FULLSYNC_ENEMY_REMOVED;
+    if (!removed) {
+        state.phase = 0;
+        int found = false;
+        for (int i = 0; i < ARRAY_COUNT(sEnTestSyncActions); ++i)
+            if (this->actionFunc == sEnTestSyncActions[i]) state.phase = i + 1;
+        for (int i = 0; i < ARRAY_COUNT(sEnTestSyncAnimations); ++i) {
+            if (this->skelAnime.animation == sEnTestSyncAnimations[i]) {
+                state.animation = i;
+                found = true;
+                break;
+            }
+        }
+        if (!state.phase || !found) return;
+    } else {
+        state.health = 0;
+        state.at = state.ac = state.oc = 0;
+    }
+    FullSyncEnemy_CaptureExtraCylinder(play, &this->shieldCollider, &state, 1);
+    FullSyncEnemy_CapturePolygons(play, &this->swordCollider, NULL, &state);
+    if (removed) state.cylinders[0] = state.cylinders[12] = state.polygonFlags = 0;
+    state.custom[0] = this->unk_7C8;
+    state.custom[1] = this->unk_7DE;
+    state.custom[2] = this->meleeWeaponState;
+    state.custom[3] = this->iceTimer;
+    state.custom[4] = this->lastDamageEffect;
+    state.custom[5] = this->unk_7DC;
+    state.custom[6] = this->headRot.x;
+    state.custom[7] = this->headRot.y;
+    state.custom[8] = this->headRot.z;
+    state.custom[9] = this->headRotOffset.x;
+    state.custom[10] = this->headRotOffset.y;
+    state.custom[11] = this->headRotOffset.z;
+    state.custom[12] = this->timer;
+    state.custom[13] = this->unk_7E4;
+    state.custom[14] = this->actor.colChkInfo.damageEffect;
+    state.customFloat[0] = this->unk_7EC;
+    state.customFloat[1] = this->actor.shape.shadowScale;
+    state.customFloat[2] = this->upperSkelanime.curFrame;
+    state.customFloat[3] = this->upperSkelanime.morphWeight;
+    for (int i = 0; i < STALFOS_LIMB_MAX; ++i) {
+        state.upperJoints[3*i] = this->upperJointTable[i].x;
+        state.upperJoints[3*i+1] = this->upperJointTable[i].y;
+        state.upperJoints[3*i+2] = this->upperJointTable[i].z;
+    }
+    FullSyncEnemy_Publish(play, &this->actor, &state);
+}
+
+static void EnTest_FullSyncReplica(EnTest* this, PlayState* play) {
+    FullSyncEnemyState state;
+    if (this->shieldCollider.base.acFlags & AC_BOUNCED) this->bodyCollider.base.acFlags &= ~AC_HIT;
+    FullSyncEnemy_ForwardCylinder(play, &this->actor, &this->shieldCollider, 1);
+    FullSyncEnemy_ForwardCylinder(play, &this->actor, &this->bodyCollider, 0);
+    FullSyncEnemy_ForwardQuad(play, &this->actor, &this->swordCollider);
+    if (!FullSyncEnemy_Read(play, &this->actor, &state)) return;
+    if (state.phase == FULLSYNC_ENEMY_REMOVED) {
+        Actor_Kill(&this->actor);
+        return;
+    }
+    if (state.phase < 1 || state.phase > ARRAY_COUNT(sEnTestSyncActions) ||
+        state.animation < 0 || state.animation >= ARRAY_COUNT(sEnTestSyncAnimations)) return;
+    if (!FullSyncEnemy_ApplyCylinder(play, &this->actor, &this->skelAnime, &this->bodyCollider, &state,
+                                    sEnTestSyncAnimations[state.animation])) return;
+    this->actionFunc = sEnTestSyncActions[state.phase - 1];
+    this->unk_7C8 = state.custom[0];
+    this->unk_7DE = state.custom[1];
+    this->meleeWeaponState = state.custom[2];
+    this->iceTimer = state.custom[3];
+    this->lastDamageEffect = state.custom[4];
+    this->unk_7DC = state.custom[5];
+    this->headRot.x = state.custom[6];
+    this->headRot.y = state.custom[7];
+    this->headRot.z = state.custom[8];
+    this->headRotOffset.x = state.custom[9];
+    this->headRotOffset.y = state.custom[10];
+    this->headRotOffset.z = state.custom[11];
+    this->timer = state.custom[12];
+    this->unk_7E4 = state.custom[13];
+    this->actor.colChkInfo.damageEffect = state.custom[14];
+    this->unk_7EC = state.customFloat[0];
+    this->actor.shape.shadowScale = state.customFloat[1];
+    if (this->unk_7DE == 2 && this->upperSkelanime.animation != &gStalfosBlockWithShieldAnim)
+        Animation_Change(&this->upperSkelanime, &gStalfosBlockWithShieldAnim, 2.0f, 0.0f,
+                         Animation_GetLastFrame(&gStalfosBlockWithShieldAnim), 2, 0.0f);
+    this->upperSkelanime.curFrame = CLAMP(state.customFloat[2], 0.0f, this->upperSkelanime.animLength);
+    this->upperSkelanime.morphWeight = state.customFloat[3];
+    for (int i = 0; i < STALFOS_LIMB_MAX; ++i) {
+        this->upperJointTable[i].x = state.upperJoints[3*i];
+        this->upperJointTable[i].y = state.upperJoints[3*i+1];
+        this->upperJointTable[i].z = state.upperJoints[3*i+2];
+    }
+    Actor_UpdateBgCheckInfo(play, &this->actor, 75.0f, 30.0f, 30.0f, 0x1D);
+    FullSyncEnemy_ApplyExtraCylinder(play, &this->shieldCollider, &state, 1);
+    FullSyncEnemy_ApplyPolygons(play, &this->swordCollider, NULL, &state);
+    // Lens visibility is a local player capability, not an enemy snapshot flag.
+    if (this->actor.params == STALFOS_TYPE_INVISIBLE) {
+        if (play->actorCtx.lensActive) {
+            this->actor.flags |= ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_REACT_TO_LENS;
+            this->actor.shape.shadowDraw = ActorShadow_DrawFeet;
+        } else {
+            this->actor.flags &= ~(ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_REACT_TO_LENS);
+            this->actor.shape.shadowDraw = NULL;
+        }
+    }
+}
+
 void EnTest_Update(Actor* thisx, PlayState* play) {
     EnTest* this = (EnTest*)thisx;
     f32 oldWeight;
     u32 floorProperty;
     s32 pad;
+    int role = FullSyncEnemy_Role(play, thisx);
+    if (role == FULLSYNC_REPLICA) {
+        this->fullSyncWasReplica = true;
+        EnTest_FullSyncReplica(this, play);
+        return;
+    }
+    if (this->fullSyncWasReplica) {
+        if (this->actionFunc == func_808633E8 && this->bodyBreak.val == BODYBREAK_STATUS_FINISHED)
+            BodyBreak_Alloc(&this->bodyBreak, 60, play);
+        this->fullSyncWasReplica = false;
+    }
+    ColliderInfo synthetic = { 0 };
+    ColliderCylinder* hitColliders[2] = { &this->bodyCollider, &this->shieldCollider };
+    int injected = false;
+    if (role == FULLSYNC_OWNER) {
+        FullSyncEnemy_UpdateTarget(play, thisx);
+        int contact = FullSyncEnemy_PopContact(play, thisx);
+        if (contact == 2 && this->meleeWeaponState >= 1) this->swordCollider.base.atFlags |= AT_BOUNCED;
+        injected = FullSyncEnemy_InjectCylinderPointers(play, thisx, hitColliders, 2, &synthetic);
+        if (this->actionFunc == func_808633E8 || thisx->colChkInfo.health == 0)
+            thisx->flags |= ACTOR_FLAG_DRAW_CULLING_DISABLED;
+    }
 
     EnTest_UpdateDamage(this, play);
+    if (injected) {
+        FullSyncEnemy_ClearCylinder(&this->bodyCollider, &synthetic);
+        FullSyncEnemy_ClearCylinder(&this->shieldCollider, &synthetic);
+    }
 
     if (this->actor.colChkInfo.damageEffect != STALFOS_DMGEFF_FIREMAGIC) {
         Actor_MoveXZGravity(&this->actor);
@@ -1730,11 +1870,16 @@ void EnTest_Update(Actor* thisx, PlayState* play) {
                 SurfaceType_GetFloorType(&play->colCtx, this->actor.floorPoly, this->actor.floorBgId) == 9) {
                 Actor_Kill(&this->actor);
                 GameInteractor_ExecuteOnEnemyDefeat(&this->actor);
+                if (role == FULLSYNC_OWNER) EnTest_FullSyncPublish(this, play, true);
                 return;
             }
         }
 
         this->actionFunc(this, play);
+        if (role == FULLSYNC_OWNER && thisx->update == NULL) {
+            EnTest_FullSyncPublish(this, play, true);
+            return;
+        }
 
         switch (this->unk_7DE) {
             case 0:
@@ -1819,6 +1964,8 @@ void EnTest_Update(Actor* thisx, PlayState* play) {
             this->actor.shape.shadowDraw = NULL;
         }
     }
+    if (role == FULLSYNC_OWNER && (play->gameplayFrames & 1) == 0)
+        EnTest_FullSyncPublish(this, play, false);
 }
 
 s32 EnTest_OverrideLimbDraw(PlayState* play, s32 limbIndex, Gfx** dList, Vec3f* pos, Vec3s* rot, void* thisx) {

@@ -58,6 +58,9 @@ void Anchor::RegisterHooks() {
     // #region Hooks that are required for basic Anchor functionality
 
     COND_HOOK(OnSceneSpawnActors, isConnected, [&]() {
+        // Scene changes discard only camera presentation, not earned rewards.
+        ResetFullSyncCutsceneView();
+        ResetFullSync();
         SendPacket_UpdateClientState();
 
         if (IsSaveLoaded()) {
@@ -65,7 +68,11 @@ void Anchor::RegisterHooks() {
         }
     });
 
-    COND_HOOK(OnPresentFileSelect, isConnected, [&]() { SendPacket_UpdateClientState(); });
+    COND_HOOK(OnPresentFileSelect, isConnected, [&]() {
+        ResetFullSync();
+        ResetFullSyncCutscene();
+        SendPacket_UpdateClientState();
+    });
 
     COND_ID_HOOK(ShouldActorInit, ACTOR_PLAYER, isConnected, [&](void* actorRef, bool* should) {
         Actor* actor = (Actor*)actorRef;
@@ -98,7 +105,10 @@ void Anchor::RegisterHooks() {
         SendPacket_PlayerUpdate();
     });
 
-    COND_HOOK(OnGameFrameUpdate, isConnected, [&]() { ProcessIncomingPacketQueue(); });
+    COND_HOOK(OnGameFrameUpdate, isConnected, [&]() {
+        ProcessIncomingPacketQueue();
+        PollFullSyncAuthority();
+    });
 
     COND_HOOK(OnPlayerSfx, isConnected, [&](u16 sfxId) { SendPacket_PlayerSfx(sfxId); });
     COND_HOOK(OnOcarinaNote, isConnected,

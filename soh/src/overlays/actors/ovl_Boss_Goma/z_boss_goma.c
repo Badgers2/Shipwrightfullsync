@@ -1,4 +1,5 @@
 #include "z_boss_goma.h"
+#include "soh/Network/Anchor/FullSyncGohma.h"
 #include "textures/boss_title_cards/object_goma.h"
 #include "objects/object_goma/object_goma.h"
 #include "overlays/actors/ovl_En_Goma/z_en_goma.h"
@@ -1269,12 +1270,12 @@ void BossGoma_FloorAttackPosture(BossGoma* this, PlayState* play) {
     Math_ApproachZeroF(&this->actor.speedXZ, 0.5f, 2.0f);
 
     if (this->skelanime.curFrame >= (19.0f + 1.0f / 3.0f) && this->skelanime.curFrame <= 30.0f) {
-        Math_ApproachS(&this->actor.world.rot.y, Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor), 3,
+        Math_ApproachS(&this->actor.world.rot.y, Actor_WorldYawTowardActor(&this->actor, FullSyncGohma_Target(play, &this->actor)), 3,
                        0xBB8);
     }
 
     if (Animation_OnFrame(&this->skelanime, Animation_GetLastFrame(&gGohmaPrepareAttackAnim))) {
-        if (this->actor.xzDistToPlayer < 250.0f) {
+        if (FullSyncGohma_TargetDistance(play, &this->actor) < 250.0f) {
             BossGoma_SetupFloorPrepareAttack(this);
         } else {
             BossGoma_SetupFloorMain(this);
@@ -1421,7 +1422,7 @@ void BossGoma_FloorStunned(BossGoma* this, PlayState* play) {
 
     if (this->framesUntilNextAction == 0) {
         BossGoma_SetupFloorMain(this);
-        if (this->patienceTimer == 0 && this->actor.xzDistToPlayer < 130.0f) {
+        if (this->patienceTimer == 0 && FullSyncGohma_TargetDistance(play, &this->actor) < 130.0f) {
             this->timer = 20;
         }
     }
@@ -1438,7 +1439,7 @@ void BossGoma_FloorStunned(BossGoma* this, PlayState* play) {
 void BossGoma_FallJump(BossGoma* this, PlayState* play) {
     SkelAnime_Update(&this->skelanime);
     Math_ApproachS(&this->actor.shape.rot.x, 0, 2, 0xBB8);
-    Math_ApproachS(&this->actor.world.rot.y, Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor), 2,
+    Math_ApproachS(&this->actor.world.rot.y, Actor_WorldYawTowardActor(&this->actor, FullSyncGohma_Target(play, &this->actor)), 2,
                    0x7D0);
 
     if (this->actor.bgCheckFlags & BGCHECKFLAG_GROUND) {
@@ -1455,7 +1456,7 @@ void BossGoma_FallJump(BossGoma* this, PlayState* play) {
 void BossGoma_FallStruckDown(BossGoma* this, PlayState* play) {
     SkelAnime_Update(&this->skelanime);
     Math_ApproachS(&this->actor.shape.rot.x, 0, 2, 0xBB8);
-    Math_ApproachS(&this->actor.world.rot.y, Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor), 3,
+    Math_ApproachS(&this->actor.world.rot.y, Actor_WorldYawTowardActor(&this->actor, FullSyncGohma_Target(play, &this->actor)), 3,
                    0x7D0);
 
     if (this->actor.bgCheckFlags & BGCHECKFLAG_GROUND) {
@@ -1621,12 +1622,12 @@ void BossGoma_FloorMain(BossGoma* this, PlayState* play) {
     }
 
     if (!this->doNotMoveThisFrame) {
-        rot = Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor);
+        rot = Actor_WorldYawTowardActor(&this->actor, FullSyncGohma_Target(play, &this->actor));
 
         if (this->patienceTimer != 0) {
             this->patienceTimer--;
 
-            if (this->actor.xzDistToPlayer < 150.0f) {
+            if (FullSyncGohma_TargetDistance(play, &this->actor) < 150.0f) {
                 BossGoma_SetupFloorAttackPosture(this);
             }
 
@@ -1766,9 +1767,9 @@ void BossGoma_UpdateEye(BossGoma* this, PlayState* play) {
 
         if (this->eyeState != EYESTATE_IRIS_NO_FOLLOW_NO_IFRAMES) {
             targetEyeIrisRotY =
-                Actor_WorldYawTowardActor(&this->actor, &GET_PLAYER(play)->actor) - this->actor.shape.rot.y;
+                Actor_WorldYawTowardActor(&this->actor, FullSyncGohma_Target(play, &this->actor)) - this->actor.shape.rot.y;
             targetEyeIrisRotX =
-                Actor_WorldPitchTowardActor(&this->actor, &GET_PLAYER(play)->actor) - this->actor.shape.rot.x;
+                Actor_WorldPitchTowardActor(&this->actor, FullSyncGohma_Target(play, &this->actor)) - this->actor.shape.rot.x;
 
             if (this->actor.shape.rot.x > 0x4000 || this->actor.shape.rot.x < -0x4000) {
                 targetEyeIrisRotY = -(s16)(targetEyeIrisRotY + 0x8000);
@@ -1820,55 +1821,56 @@ void BossGoma_UpdateTailLimbsScale(BossGoma* this) {
     }
 }
 
+// Use the native hit rules for local and network-reported collisions alike.
+static void BossGoma_ApplyHitFlags(BossGoma* this, PlayState* play, u32 flags) {
+    s32 damage;
+    if (this->invincibilityFrames != 0 || this->eyeClosedTimer != 0 ||
+        this->actionFunc == BossGoma_CeilingSpawnGohmas || this->disableGameplayLogic) return;
+
+    if (this->actionFunc == BossGoma_CeilingMoveToCenter || this->actionFunc == BossGoma_CeilingIdle ||
+        this->actionFunc == BossGoma_CeilingPrepareSpawnGohmas) {
+        BossGoma_SetupFallStruckDown(this);
+        Audio_PlayActorSound2(&this->actor, NA_SE_EN_GOMA_DAM2);
+    } else if (this->actionFunc == BossGoma_FloorStunned &&
+               (damage = CollisionCheck_GetSwordDamage(flags, play)) != 0) {
+        this->actor.colChkInfo.health -= damage;
+        if ((s8)this->actor.colChkInfo.health > 0) {
+            Audio_PlayActorSound2(&this->actor, NA_SE_EN_GOMA_DAM1);
+            BossGoma_SetupFloorDamaged(this);
+            EffectSsSibuki_SpawnBurst(play, &this->actor.focus.pos);
+        } else {
+            this->actor.colChkInfo.health = 0;
+            BossGoma_SetupDefeated(this, play);
+            Enemy_StartFinishingBlow(play, &this->actor);
+            GameInteractor_ExecuteOnBossDefeat(&this->actor);
+        }
+        this->invincibilityFrames = 10;
+    } else if (this->actionFunc != BossGoma_FloorStunned && this->patienceTimer != 0 && (flags & 0x00000005)) {
+        Audio_PlayActorSound2(&this->actor, NA_SE_EN_GOMA_DAM2);
+        Audio_StopSfxById(NA_SE_EN_GOMA_CRY1);
+        this->invincibilityFrames = 10;
+        BossGoma_SetupFloorStunned(this);
+        this->sfxFaintTimer = 100;
+        this->framesUntilNextAction = (flags & 1) ? 40 : 90;
+        this->timer = 4;
+        Actor_RequestQuakeAndRumble(&this->actor, play, 4, 0xC);
+    }
+}
+
 void BossGoma_UpdateHit(BossGoma* this, PlayState* play) {
+    u32 remoteFlags = 0;
+    int hasRemoteHit = FullSyncGohma_PopHit(play, &remoteFlags);
     if (this->invincibilityFrames != 0) {
         this->invincibilityFrames--;
-    } else {
-        ColliderInfo* acHitInfo = this->collider.elements[0].info.acHitInfo;
-        s32 damage;
-
-        if (this->eyeClosedTimer == 0 && this->actionFunc != BossGoma_CeilingSpawnGohmas &&
-            (this->collider.elements[0].info.bumperFlags & BUMP_HIT)) {
-            this->collider.elements[0].info.bumperFlags &= ~BUMP_HIT;
-
-            if (this->actionFunc == BossGoma_CeilingMoveToCenter || this->actionFunc == BossGoma_CeilingIdle ||
-                this->actionFunc == BossGoma_CeilingPrepareSpawnGohmas) {
-                BossGoma_SetupFallStruckDown(this);
-                Audio_PlayActorSound2(&this->actor, NA_SE_EN_GOMA_DAM2);
-            } else if (this->actionFunc == BossGoma_FloorStunned &&
-                       (damage = CollisionCheck_GetSwordDamage(acHitInfo->toucher.dmgFlags, play)) != 0) {
-                this->actor.colChkInfo.health -= damage;
-
-                if ((s8)this->actor.colChkInfo.health > 0) {
-                    Audio_PlayActorSound2(&this->actor, NA_SE_EN_GOMA_DAM1);
-                    BossGoma_SetupFloorDamaged(this);
-                    EffectSsSibuki_SpawnBurst(play, &this->actor.focus.pos);
-                } else {
-                    BossGoma_SetupDefeated(this, play);
-                    Enemy_StartFinishingBlow(play, &this->actor);
-                    GameInteractor_ExecuteOnBossDefeat(&this->actor);
-                }
-
-                this->invincibilityFrames = 10;
-            } else if (this->actionFunc != BossGoma_FloorStunned && this->patienceTimer != 0 &&
-                       (acHitInfo->toucher.dmgFlags & 0x00000005)) {
-                Audio_PlayActorSound2(&this->actor, NA_SE_EN_GOMA_DAM2);
-                Audio_StopSfxById(NA_SE_EN_GOMA_CRY1);
-                this->invincibilityFrames = 10;
-                BossGoma_SetupFloorStunned(this);
-                this->sfxFaintTimer = 100;
-
-                if (acHitInfo->toucher.dmgFlags & 1) {
-                    this->framesUntilNextAction = 40;
-                } else {
-                    this->framesUntilNextAction = 90;
-                }
-
-                this->timer = 4;
-                Actor_RequestQuakeAndRumble(&this->actor, play, 4, 0xC);
-            }
-        }
+        return;
     }
+    if (this->eyeClosedTimer == 0 && this->actionFunc != BossGoma_CeilingSpawnGohmas &&
+        (this->collider.elements[0].info.bumperFlags & BUMP_HIT)) {
+        ColliderInfo* acHitInfo = this->collider.elements[0].info.acHitInfo;
+        this->collider.elements[0].info.bumperFlags &= ~BUMP_HIT;
+        if (acHitInfo != NULL) BossGoma_ApplyHitFlags(this, play, acHitInfo->toucher.dmgFlags);
+    }
+    if (hasRemoteHit) BossGoma_ApplyHitFlags(this, play, remoteFlags);
 }
 
 void BossGoma_UpdateMainEnvColor(BossGoma* this) {
@@ -1913,9 +1915,216 @@ void BossGoma_UpdateEyeEnvColor(BossGoma* this) {
     Math_ApproachF(&this->eyeEnvColor[2], targetEyeEnvColors[this->visualState][2], 0.5f, 20.0f);
 }
 
+
+static s16 BossGoma_FullSyncPhase(BossGoma* this) {
+    if (this->actionFunc == BossGoma_FloorIdle) return 1;
+    if (this->actionFunc == BossGoma_CeilingIdle) return 2;
+    if (this->actionFunc == BossGoma_FallJump) return 3;
+    if (this->actionFunc == BossGoma_FallStruckDown) return 4;
+    if (this->actionFunc == BossGoma_CeilingSpawnGohmas) return 5;
+    if (this->actionFunc == BossGoma_CeilingPrepareSpawnGohmas) return 6;
+    if (this->actionFunc == BossGoma_WallClimb) return 7;
+    if (this->actionFunc == BossGoma_CeilingMoveToCenter) return 8;
+    if (this->actionFunc == BossGoma_FloorMain) return 9;
+    if (this->actionFunc == BossGoma_FloorLand) return 10;
+    if (this->actionFunc == BossGoma_FloorLandStruckDown) return 11;
+    if (this->actionFunc == BossGoma_FloorStunned) return 12;
+    if (this->actionFunc == BossGoma_FloorAttackPosture) return 13;
+    if (this->actionFunc == BossGoma_FloorPrepareAttack) return 14;
+    if (this->actionFunc == BossGoma_FloorAttack) return 15;
+    if (this->actionFunc == BossGoma_FloorDamaged) return 16;
+    if (this->actionFunc == BossGoma_Defeated) return 17;
+    return 0; // Intro/camera logic stays local.
+}
+
+static void BossGoma_FullSyncPublish(BossGoma* this, PlayState* play) {
+    FullSyncGohmaState s = { 0 };
+    s.phase = BossGoma_FullSyncPhase(this);
+    if (s.phase == 0 || this->skelanime.limbCount > 86 || this->skelanime.jointTable == NULL) return;
+    s.health = (s.phase == 17) ? 0 : this->actor.colChkInfo.health;
+    s.actionState = this->actionState;
+    s.framesUntilNextAction = this->framesUntilNextAction;
+    s.timer = this->timer;
+    s.patienceTimer = this->patienceTimer;
+    s.invincibilityFrames = this->invincibilityFrames;
+    s.eyeClosedTimer = this->eyeClosedTimer;
+    s.sfxFaintTimer = this->sfxFaintTimer;
+    s.visualState = this->visualState;
+    s.eyeState = this->eyeState;
+    s.eyeLidBottomRotX = this->eyeLidBottomRotX;
+    s.eyeLidTopRotX = this->eyeLidTopRotX;
+    s.eyeIrisRotX = this->eyeIrisRotX;
+    s.eyeIrisRotY = this->eyeIrisRotY;
+    s.spawnGohmasActionTimer = this->spawnGohmasActionTimer;
+    for (int i = 0; i < 3; i++) s.childrenGohmaState[i] = this->childrenGohmaState[i];
+    for (int i = 0; i < 4; i++) s.tailLimbsScaleTimers[i] = this->tailLimbsScaleTimers[i];
+    s.currentAnimFrameCount = this->currentAnimFrameCount;
+    s.eyeIrisScaleX = this->eyeIrisScaleX;
+    s.eyeIrisScaleY = this->eyeIrisScaleY;
+    for (int i = 0; i < 4; i++) s.tailLimbsScale[i] = this->tailLimbsScale[i];
+    for (int i = 0; i < 3; i++) s.mainEnvColor[i] = this->mainEnvColor[i];
+    for (int i = 0; i < 3; i++) s.eyeEnvColor[i] = this->eyeEnvColor[i];
+    s.position[0] = this->actor.world.pos.x;
+    s.position[1] = this->actor.world.pos.y;
+    s.position[2] = this->actor.world.pos.z;
+    s.worldRot[0] = this->actor.world.rot.x;
+    s.worldRot[1] = this->actor.world.rot.y;
+    s.worldRot[2] = this->actor.world.rot.z;
+    s.shapeRot[0] = this->actor.shape.rot.x;
+    s.shapeRot[1] = this->actor.shape.rot.y;
+    s.shapeRot[2] = this->actor.shape.rot.z;
+    s.speedXZ = this->actor.speedXZ;
+    s.velocityY = this->actor.velocity.y;
+    s.gravity = this->actor.gravity;
+    s.animationFrame = this->skelanime.curFrame;
+    s.animationSpeed = this->skelanime.playSpeed;
+    for (int i = 0; i < this->skelanime.limbCount; i++) {
+        s.joints[3 * i] = this->skelanime.jointTable[i].x;
+        s.joints[3 * i + 1] = this->skelanime.jointTable[i].y;
+        s.joints[3 * i + 2] = this->skelanime.jointTable[i].z;
+    }
+    FullSyncGohma_Publish(play, &s);
+}
+
+// Children are identified by the boss's three explicit child slots, not
+// by process-local actor pointers or spawn order.
+static void BossGoma_FullSyncChildren(BossGoma* this, PlayState* play, const FullSyncGohmaState* s) {
+    Actor* children[3] = { NULL, NULL, NULL };
+    Actor* actor = play->actorCtx.actorLists[ACTORCAT_ENEMY].head;
+    while (actor != NULL) {
+        if (actor->id == ACTOR_EN_GOMA && actor->parent == &this->actor &&
+            actor->params >= 0 && actor->params < 3 && actor->update != NULL) {
+            children[actor->params] = actor;
+        }
+        actor = actor->next;
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (s->childrenGohmaState[i] != 1 || s->phase == 17) {
+            if (children[i] != NULL) Actor_Kill(children[i]);
+            continue;
+        }
+        if (children[i] == NULL) {
+            FullSyncLarvaState child;
+            if (FullSyncLarva_Read(play, i, &child)) {
+                Actor_SpawnAsChild(&play->actorCtx, &this->actor, play, ACTOR_EN_GOMA,
+                                   child.position[0], child.position[1], child.position[2],
+                                   child.worldRot[0], child.worldRot[1], child.worldRot[2], i);
+            }
+        }
+    }
+}
+
+// Followers preserve local collision checks and player damage. Only the owner
+// advances Gohma AI; followers apply explicit animation/phase/transform data.
+static int BossGoma_FullSyncReplica(BossGoma* this, PlayState* play) {
+    FullSyncGohmaState s;
+    if (this->actionFunc == BossGoma_Encounter || this->actionFunc == BossGoma_Defeated ||
+        !FullSyncGohma_Read(play, &s) || this->skelanime.limbCount > 86 ||
+        this->skelanime.jointTable == NULL) return false;
+
+    if (this->collider.elements[0].info.bumperFlags & BUMP_HIT) {
+        ColliderInfo* hit = this->collider.elements[0].info.acHitInfo;
+        this->collider.elements[0].info.bumperFlags &= ~BUMP_HIT;
+        if (hit != NULL && s.invincibilityFrames == 0 && s.eyeClosedTimer == 0 && s.phase != 17) {
+            FullSyncGohma_SendHit(play, hit->toucher.dmgFlags);
+        }
+    }
+
+    this->actor.world.pos.x = s.position[0];
+    this->actor.world.pos.y = s.position[1];
+    this->actor.world.pos.z = s.position[2];
+    this->actor.world.rot.x = s.worldRot[0];
+    this->actor.world.rot.y = s.worldRot[1];
+    this->actor.world.rot.z = s.worldRot[2];
+    this->actor.shape.rot.x = s.shapeRot[0];
+    this->actor.shape.rot.y = s.shapeRot[1];
+    this->actor.shape.rot.z = s.shapeRot[2];
+    this->actor.colChkInfo.health = s.health;
+    BossGoma_FullSyncChildren(this, play, &s);
+
+    if (s.phase == 17) {
+        // Do not copy subcamera IDs or defeat timers. Run the local script once
+        // so both clients get their own camera restoration and reward actors.
+        BossGoma_SetupDefeated(this, play);
+        Enemy_StartFinishingBlow(play, &this->actor);
+        GameInteractor_ExecuteOnBossDefeat(&this->actor);
+        return true;
+    }
+    if (BossGoma_FullSyncPhase(this) != s.phase) {
+        switch (s.phase) {
+            case 1: BossGoma_SetupFloorIdle(this); break;
+            case 2: BossGoma_SetupCeilingIdle(this); break;
+            case 3: BossGoma_SetupFallJump(this); break;
+            case 4: BossGoma_SetupFallStruckDown(this); break;
+            case 5: BossGoma_SetupCeilingSpawnGohmas(this); break;
+            case 6: BossGoma_SetupCeilingPrepareSpawnGohmas(this); break;
+            case 7: BossGoma_SetupWallClimb(this); break;
+            case 8: BossGoma_SetupCeilingMoveToCenter(this); break;
+            case 9: BossGoma_SetupFloorMain(this); break;
+            case 10: BossGoma_SetupFloorLand(this); break;
+            case 11: BossGoma_SetupFloorLandStruckDown(this); break;
+            case 12: BossGoma_SetupFloorStunned(this); break;
+            case 13: BossGoma_SetupFloorAttackPosture(this); break;
+            case 14: BossGoma_SetupFloorPrepareAttack(this); break;
+            case 15: BossGoma_SetupFloorAttack(this); break;
+            case 16: BossGoma_SetupFloorDamaged(this); break;
+            default: return false;
+        }
+    }
+    this->disableGameplayLogic = false;
+    this->actionState = s.actionState;
+    this->framesUntilNextAction = s.framesUntilNextAction;
+    this->timer = s.timer;
+    this->patienceTimer = s.patienceTimer;
+    this->invincibilityFrames = s.invincibilityFrames;
+    this->eyeClosedTimer = s.eyeClosedTimer;
+    this->sfxFaintTimer = s.sfxFaintTimer;
+    this->visualState = s.visualState;
+    this->eyeState = s.eyeState;
+    this->eyeLidBottomRotX = s.eyeLidBottomRotX;
+    this->eyeLidTopRotX = s.eyeLidTopRotX;
+    this->eyeIrisRotX = s.eyeIrisRotX;
+    this->eyeIrisRotY = s.eyeIrisRotY;
+    this->spawnGohmasActionTimer = s.spawnGohmasActionTimer;
+    for (int i = 0; i < 3; i++) this->childrenGohmaState[i] = s.childrenGohmaState[i];
+    for (int i = 0; i < 4; i++) this->tailLimbsScaleTimers[i] = s.tailLimbsScaleTimers[i];
+    this->currentAnimFrameCount = s.currentAnimFrameCount;
+    this->eyeIrisScaleX = s.eyeIrisScaleX;
+    this->eyeIrisScaleY = s.eyeIrisScaleY;
+    for (int i = 0; i < 4; i++) this->tailLimbsScale[i] = s.tailLimbsScale[i];
+    for (int i = 0; i < 3; i++) this->mainEnvColor[i] = s.mainEnvColor[i];
+    for (int i = 0; i < 3; i++) this->eyeEnvColor[i] = s.eyeEnvColor[i];
+    this->actor.speedXZ = s.speedXZ;
+    this->actor.velocity.y = s.velocityY;
+    this->actor.gravity = s.gravity;
+    this->skelanime.curFrame = s.animationFrame;
+    this->skelanime.playSpeed = s.animationSpeed;
+    for (int i = 0; i < this->skelanime.limbCount; i++) {
+        this->skelanime.jointTable[i].x = s.joints[3 * i];
+        this->skelanime.jointTable[i].y = s.joints[3 * i + 1];
+        this->skelanime.jointTable[i].z = s.joints[3 * i + 2];
+    }
+
+    CollisionCheck_SetAC(play, &play->colChkCtx, &this->collider.base);
+    CollisionCheck_SetOC(play, &play->colChkCtx, &this->collider.base);
+    if (s.phase != 12 && s.phase != 16 && (s.phase != 9 || s.timer == 0)) {
+        CollisionCheck_SetAT(play, &play->colChkCtx, &this->collider.base);
+    }
+    return true;
+}
+
 void BossGoma_Update(Actor* thisx, PlayState* play) {
     BossGoma* this = (BossGoma*)thisx;
     s32 pad;
+    int fullSyncRole = FullSyncGohma_Role(play);
+    if (fullSyncRole == FULLSYNC_REPLICA && this->actionFunc != BossGoma_Encounter &&
+        this->actionFunc != BossGoma_Defeated) {
+        // Never run a second authoritative AI while waiting for the first or
+        // next snapshot. If the lease expires, normal local play resumes.
+        BossGoma_FullSyncReplica(this, play);
+        this->frameCount++;
+        return;
+    }
 
     this->visualState = VISUALSTATE_DEFAULT;
     this->frameCount++;
@@ -1962,6 +2171,9 @@ void BossGoma_Update(Actor* thisx, PlayState* play) {
             (this->actionFunc != BossGoma_FloorMain || this->timer == 0)) {
             CollisionCheck_SetAT(play, &play->colChkCtx, &this->collider.base);
         }
+    }
+    if (fullSyncRole == FULLSYNC_OWNER && (this->frameCount % 2 == 0 || this->actionFunc == BossGoma_Defeated)) {
+        BossGoma_FullSyncPublish(this, play);
     }
 }
 

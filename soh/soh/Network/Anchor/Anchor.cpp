@@ -23,6 +23,8 @@ void Anchor::Enable() {
 void Anchor::Disable() {
     Network::Disable();
 
+    ResetFullSync();
+    ResetFullSyncCutscene();
     clients.clear();
     RefreshClientActors();
 }
@@ -65,6 +67,7 @@ void Anchor::SendJsonToRemote(nlohmann::json payload) {
         return;
     }
 
+    if (StageFullSyncCutsceneProgress(payload)) return;
     payload["clientId"] = ownClientId;
     if (!payload.contains("quiet")) {
         SPDLOG_DEBUG("[Anchor] Queuing payload:\n{}", payload.dump());
@@ -127,7 +130,26 @@ void Anchor::ProcessIncomingPacketQueue() {
 
         try {
             // packetType here is a string so we can't use a switch statement
-            if (packetType == ALL_CLIENT_STATE)
+            if (packetType == "FULLSYNC_SCENE_AUTHORITY")
+                HandlePacket_FullSyncAuthority(payload);
+            else if (packetType == "FULLSYNC_GOHMA_STATE" || packetType == "FULLSYNC_GOHMA_HIT")
+                HandlePacket_FullSyncGohma(payload, packetType == "FULLSYNC_GOHMA_HIT");
+            else if (packetType == "FULLSYNC_LARVA_STATE" || packetType == "FULLSYNC_LARVA_HIT")
+                HandlePacket_FullSyncLarva(payload, packetType == "FULLSYNC_LARVA_HIT");
+            else if (packetType == "FULLSYNC_DODONGO_STATE" || packetType == "FULLSYNC_DODONGO_HIT" ||
+                     packetType == "FULLSYNC_DODONGO_BOMB")
+                HandlePacket_FullSyncDodongo(payload, packetType);
+            else if (packetType == "FULLSYNC_KEESE_STATE" || packetType == "FULLSYNC_KEESE_HIT" ||
+                     packetType == "FULLSYNC_KEESE_CONTACT")
+                HandlePacket_FullSyncKeese(payload, packetType);
+            else if (packetType == "FULLSYNC_ENEMY_STATE" || packetType == "FULLSYNC_ENEMY_HIT" ||
+                     packetType == "FULLSYNC_ENEMY_CONTACT" || packetType == "FULLSYNC_ENEMY_BOMB")
+                HandlePacket_FullSyncEnemy(payload, packetType);
+            else if (packetType == "FULLSYNC_TEMP_FLAG")
+                HandlePacket_FullSyncTempFlag(payload);
+            else if (packetType == "FULLSYNC_CUTSCENE_CAMERA")
+                HandlePacket_FullSyncCutscene(payload);
+            else if (packetType == ALL_CLIENT_STATE)
                 HandlePacket_AllClientState(payload);
             else if (packetType == DAMAGE_PLAYER)
                 HandlePacket_DamagePlayer(payload);
@@ -247,3 +269,4 @@ bool Anchor::IsSaveLoaded() {
 
     return true;
 }
+
