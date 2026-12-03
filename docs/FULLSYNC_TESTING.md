@@ -45,6 +45,10 @@ The full build and in-game tests are not yet confirmed. All remaining bosses, dy
 | Map-spawned Biri: nut, slingshot, sword, ice and contact shock | Native stun/recoil/electricity/defeat behavior; only contacting player takes damage |
 | Normal/white Wolfos: body, tail, guard, shielded swipe and defeat | Correct distinct hitbox, native blocked hits and tail multiplier; switch progress retained |
 | Ownership changes while enemy is idle | Native enable bits remain set even when hitboxes are not registered that frame |
+| Ceiling Skulltula: front hit, rear hit, nut stun, contact by each player | Native armor and sway, shared defeat, contact damage only on touching client |
+| Map-placed Stalchild: shield recoil, head loss, death, daytime despawn | Same phase and health; body-break allocations remain local; no duplicate drops |
+| Ordinary Stalfos: shield, sword, ice stun, leap and defeat | 61-joint pose and upper animation layer, distinct guard/body hits, native sword collision and death |
+| Ordinary Dodongo: armored front, vulnerable tail, fire, remote bomb | Native armor precedence, fire quad, shared swallowing/death phase; only matching sender/request consumes bomb |
 | Late join in an encounter | Observe initial snapshot and ensure no duplicated boss/enemy |
 | Authority disconnect and return | New owner/epoch, no frozen actors or old-owner control; record any state loss |
 | Separate rooms / team / seed / build | No combat messages accepted outside scope |
@@ -59,3 +63,5 @@ Record exact server/client commit IDs, platform, scene, steps, logs and outcome.
 Additional limitations: transient flags currently send live changes only, not a complete temporary-state snapshot to late joiners. Ordinary enemies are matched only by existing map actor index and scene layer; dynamic spawns and cross-age/layout matching are not complete. FullSync currently trusts teammates' reported attack intents and is intended for cooperative private servers.
 
 Biri spawned by Bari are not synchronized yet. Wolfos uses shared target distance/yaw, but some advanced dodge decisions still inspect the authority player's local input. Exact hit source direction, visual effects, overlapping collisions and ownership transitions require in-game verification.
+
+Ceiling Skulltula (not Gold Skulltula), map-placed Stalchild (not Hyrule Field dynamic spawns), ordinary Stalfos types 0–3 (not paired/reviving types 4–5), and ordinary Dodongo now have experimental adapters. Remote bomb consumption requires a matching sender/request acknowledgment. Delayed acknowledgments, final death explosions, dynamic drops, and exact remote attack direction need gameplay testing. All players need the same snapshot format/build.

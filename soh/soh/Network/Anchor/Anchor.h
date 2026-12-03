@@ -111,7 +111,7 @@ class Anchor : public Network {
         FullSyncEnemyState state{};
         uint32_t age = 1000;
         std::queue<FullSyncEnemyHit> hits;
-        std::queue<Vec3f> bombs;
+        std::queue<FullSyncEnemyBomb> bombs;
         int contact = 0; // 1 = body hit, 2 = shield bounce
     };
     std::map<uint64_t, EnemyReplica> fullSyncEnemies;
@@ -172,8 +172,10 @@ class Anchor : public Network {
     bool PopEnemyHit(PlayState* play, u32 id, s16 type, FullSyncEnemyHit& hit);
     void SendEnemyContact(PlayState* play, u32 id, s16 type, bool bounced);
     int PopEnemyContact(PlayState* play, u32 id, s16 type);
-    void SendEnemyBomb(PlayState* play, u32 id, s16 type, const Vec3f& position);
-    bool PopEnemyBomb(PlayState* play, u32 id, s16 type, Vec3f& position);
+    u32 fullSyncNextBombRequest = 0;
+    u32 SendEnemyBomb(PlayState* play, u32 id, s16 type, const Vec3f& position);
+    bool PopEnemyBomb(PlayState* play, u32 id, s16 type, FullSyncEnemyBomb& bomb);
+    bool EnemyBombAccepted(const FullSyncEnemyState& state, u32 request) const;
     void PublishKeese(PlayState* play, u32 id, const FullSyncKeeseState& state);
     bool ReadKeese(PlayState* play, u32 id, FullSyncKeeseState& state);
     void SendKeeseHit(PlayState* play, u32 id, u32 flags);

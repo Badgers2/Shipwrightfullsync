@@ -790,6 +790,8 @@ static void EnDodongo_FullSyncPublish(EnDodongo* this, PlayState* play, int remo
         state.at = state.ac = state.oc = 0;
     }
     FullSyncEnemy_CapturePolygons(play, &this->colliderAT, &this->colliderHard, &state);
+    state.bombSender = this->fullSyncAcceptedSender;
+    state.bombRequest = this->fullSyncAcceptedRequest;
     if (removed) state.polygonFlags = 0;
     state.custom[0] = this->actionState;
     state.custom[1] = this->timer;
@@ -827,7 +829,7 @@ static void EnDodongo_FullSyncReplicaBomb(EnDodongo* this, PlayState* play, cons
         while (bomb != NULL && bomb != this->fullSyncPendingBomb) bomb = bomb->next;
         if (bomb == NULL || bomb->update == NULL || bomb->parent != NULL || this->fullSyncBombWait-- <= 0) {
             this->fullSyncPendingBomb = NULL;
-        } else if (state->phase == 5) {
+        } else if (FullSyncEnemy_BombAccepted(play, &this->actor, state, this->fullSyncPendingRequest)) {
             Actor_Kill(bomb);
             this->fullSyncPendingBomb = NULL;
         }
@@ -842,7 +844,8 @@ static void EnDodongo_FullSyncReplicaBomb(EnDodongo* this, PlayState* play, cons
             fabsf(bomb->world.pos.z - state->customFloat[5]) < 20.0f) {
             this->fullSyncPendingBomb = bomb;
             this->fullSyncBombWait = 20;
-            FullSyncEnemy_SendBomb(play, &this->actor, &bomb->world.pos);
+            this->fullSyncPendingRequest = FullSyncEnemy_SendBomb(play, &this->actor, &bomb->world.pos);
+            if (!this->fullSyncPendingRequest) this->fullSyncPendingBomb = NULL;
             break;
         }
     }
@@ -864,6 +867,8 @@ static void EnDodongo_FullSyncReplica(EnDodongo* this, PlayState* play) {
     if (!FullSyncEnemy_Apply(play, &this->actor, &this->skelAnime, &this->colliderBody, &state,
                             sEnDodongoSyncAnimations[state.animation])) return;
     EnDodongo_FullSyncReplicaBomb(this, play, &state);
+    this->fullSyncAcceptedSender = state.bombSender;
+    this->fullSyncAcceptedRequest = state.bombRequest;
     this->actionFunc = sEnDodongoSyncActions[state.phase - 1];
     this->actionState = state.custom[0];
     this->timer = state.custom[1];
@@ -918,14 +923,19 @@ static void EnDodongo_FullSyncReplica(EnDodongo* this, PlayState* play) {
     }
 }
 
-static int EnDodongo_FullSyncRemoteBomb(EnDodongo* this, PlayState* play) {
-    Vec3f position;
+static int EnDodongo_FullSyncRemoteBomb(EnDodongo* this, PlayState* play, int localBomb) {
+    FullSyncEnemyBomb bomb;
     int accepted = false;
-    while (FullSyncEnemy_PopBomb(play, &this->actor, &position)) {
-        if (this->actionState >= DODONGO_IDLE && this->actor.colChkInfo.health &&
-            fabsf(position.x - this->mouthPos.x) < 45.0f &&
-            fabsf(position.y - this->mouthPos.y) < 35.0f &&
-            fabsf(position.z - this->mouthPos.z) < 45.0f) accepted = true;
+    while (FullSyncEnemy_PopBomb(play, &this->actor, &bomb)) {
+        if (!accepted && !localBomb && this->actionState >= DODONGO_IDLE && this->actor.colChkInfo.health &&
+            !(bomb.sender == this->fullSyncAcceptedSender && bomb.request == this->fullSyncAcceptedRequest) &&
+            fabsf(bomb.position.x - this->mouthPos.x) < 45.0f &&
+            fabsf(bomb.position.y - this->mouthPos.y) < 35.0f &&
+            fabsf(bomb.position.z - this->mouthPos.z) < 45.0f) {
+            this->fullSyncAcceptedSender = bomb.sender;
+            this->fullSyncAcceptedRequest = bomb.request;
+            accepted = true;
+        }
     }
     return accepted;
 }
@@ -973,8 +983,9 @@ void EnDodongo_Update(Actor* thisx, PlayState* play) {
     if (this->actionState > DODONGO_DEATH) {
         CollisionCheck_SetAC(play, &play->colChkCtx, &this->colliderBody.base);
     }
-    int remoteBomb = role == FULLSYNC_OWNER && EnDodongo_FullSyncRemoteBomb(this, play);
-    if ((this->actionState >= DODONGO_IDLE) && (EnDodongo_AteBomb(this, play) || remoteBomb)) {
+    int localBomb = this->actionState >= DODONGO_IDLE && EnDodongo_AteBomb(this, play);
+    int remoteBomb = role == FULLSYNC_OWNER && EnDodongo_FullSyncRemoteBomb(this, play, localBomb);
+    if (localBomb || remoteBomb) {
         EnDodongo_SetupSwallowBomb(this);
     }
     if (this->actionState == DODONGO_BREATHE_FIRE) {

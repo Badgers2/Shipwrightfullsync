@@ -52,6 +52,8 @@ typedef struct {
     f32 frame;
     f32 playSpeed;
     f32 customFloat[12];
+    u32 bombSender;
+    u32 bombRequest;
     u8 polygonFlags; // bit 0 attack quad, bit 1 armor triangles registered
     f32 polygonVertices[39]; // quad (4) followed by armor triangles (3x3)
 } FullSyncEnemyState;
@@ -60,6 +62,12 @@ typedef struct {
     u32 flags;
     int element;
 } FullSyncEnemyHit;
+
+typedef struct {
+    Vec3f position;
+    u32 sender;
+    u32 request;
+} FullSyncEnemyBomb;
 
 int FullSyncEnemy_Role(PlayState* play, Actor* actor);
 Actor* FullSyncEnemy_Target(PlayState* play, Actor* actor);
@@ -99,8 +107,9 @@ void FullSyncEnemy_ForwardArmor(PlayState* play, Actor* actor, ColliderTris* arm
 int FullSyncEnemy_InjectArmored(PlayState* play, Actor* actor, ColliderJntSph* body, ColliderTris* armor,
                                 ColliderInfo* synthetic);
 void FullSyncEnemy_ClearArmor(ColliderTris* armor, ColliderInfo* synthetic);
-void FullSyncEnemy_SendBomb(PlayState* play, Actor* actor, const Vec3f* position);
-int FullSyncEnemy_PopBomb(PlayState* play, Actor* actor, Vec3f* position);
+u32 FullSyncEnemy_SendBomb(PlayState* play, Actor* actor, const Vec3f* position);
+int FullSyncEnemy_PopBomb(PlayState* play, Actor* actor, FullSyncEnemyBomb* bomb);
+int FullSyncEnemy_BombAccepted(PlayState* play, Actor* actor, const FullSyncEnemyState* state, u32 request);
 int FullSyncEnemy_PopContact(PlayState* play, Actor* actor);
 
 #ifdef __cplusplus

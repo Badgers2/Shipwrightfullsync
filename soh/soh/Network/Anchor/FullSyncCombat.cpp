@@ -898,9 +898,7 @@ void Anchor::PublishEnemy(PlayState* play, u32 id, s16 type, const FullSyncEnemy
         { "worldRot", s.worldRot },
         { "shapeRot", s.shapeRot },
         { "joints", s.joints },
-        { "upperJoints", s.upperJoints },
         { "polygonFlags", s.polygonFlags },
-        { "polygonVertices", s.polygonVertices },
         { "spheres", s.spheres },
         { "cylinders", s.cylinders },
         { "custom", s.custom },
@@ -917,6 +915,13 @@ void Anchor::PublishEnemy(PlayState* play, u32 id, s16 type, const FullSyncEnemy
         { "playSpeed", s.playSpeed },
         { "customFloat", s.customFloat },
     };
+    if (type == ACTOR_EN_TEST) packet["state"]["upperJoints"] = s.upperJoints;
+    if (type == ACTOR_EN_TEST || type == ACTOR_EN_DODONGO)
+        packet["state"]["polygonVertices"] = s.polygonVertices;
+    if (type == ACTOR_EN_DODONGO) {
+        packet["state"]["bombSender"] = s.bombSender;
+        packet["state"]["bombRequest"] = s.bombRequest;
+    }
     SendJsonToRemote(packet);
 }
 
@@ -945,9 +950,14 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
         if (entry.state.health == 0) return;
         if (kind == "FULLSYNC_ENEMY_BOMB") {
             f32 p[3]{};
+            u32 request = 0, senderId = 0;
             if (type == ACTOR_EN_DODONGO && entry.state.custom[0] >= 4 && entry.bombs.size() < 2 &&
-                ReadFullSyncArray(payload.at("position"), p, -100000, 100000))
-                entry.bombs.push(Vec3f{p[0], p[1], p[2]});
+                ReadFullSyncNumber(payload.at("request"), request, 1, 4294967295.0) &&
+                ReadFullSyncNumber(payload.at("clientId"), senderId, 1, 4294967295.0) &&
+                ReadFullSyncArray(payload.at("position"), p, -100000, 100000) &&
+                !(entry.state.bombSender == senderId && entry.state.bombRequest == request)) {
+                entry.bombs.push(FullSyncEnemyBomb{Vec3f{p[0], p[1], p[2]}, senderId, request});
+            }
             return;
         }
         FullSyncEnemyHit hit{};
@@ -1009,9 +1019,13 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
     if (!ReadFullSyncArray(state.at("worldRot"), s.worldRot, -32768, 32767)) return;
     if (!ReadFullSyncArray(state.at("shapeRot"), s.shapeRot, -32768, 32767)) return;
     if (!ReadFullSyncArray(state.at("joints"), s.joints, -32768, 32767)) return;
-    if (!ReadFullSyncArray(state.at("upperJoints"), s.upperJoints, -32768, 32767)) return;
+    if (type == ACTOR_EN_TEST && !ReadFullSyncArray(state.at("upperJoints"), s.upperJoints, -32768, 32767)) return;
     if (!ReadFullSyncNumber(state.at("polygonFlags"), s.polygonFlags, 0, 3)) return;
-    if (!ReadFullSyncArray(state.at("polygonVertices"), s.polygonVertices, -100000, 100000)) return;
+    if ((type == ACTOR_EN_TEST || type == ACTOR_EN_DODONGO) &&
+        !ReadFullSyncArray(state.at("polygonVertices"), s.polygonVertices, -100000, 100000)) return;
+    if (type == ACTOR_EN_DODONGO &&
+        (!ReadFullSyncNumber(state.at("bombSender"), s.bombSender, 0, 4294967295.0) ||
+         !ReadFullSyncNumber(state.at("bombRequest"), s.bombRequest, 0, 4294967295.0))) return;
     if (!ReadFullSyncArray(state.at("spheres"), s.spheres, -32768, 32767)) return;
     if ((type == ACTOR_EN_BILI || type == ACTOR_EN_WF || type == ACTOR_EN_ST) && !state.contains("cylinders")) return;
     if (state.contains("cylinders") && !ReadFullSyncArray(state.at("cylinders"), s.cylinders, -32768, 32767)) return;
@@ -1653,28 +1667,39 @@ extern "C" int FullSyncEnemy_InjectCylinderPointers(PlayState* play, Actor* acto
     return InjectEnemyNative(actor, &cy->base, &cy->info, hit.flags, synthetic);
 }
 
-void Anchor::SendEnemyBomb(PlayState* play, u32 id, s16 type, const Vec3f& position) {
-    if (FullSyncRole(play) != FULLSYNC_REPLICA || !id || type != ACTOR_EN_DODONGO) return;
+u32 Anchor::SendEnemyBomb(PlayState* play, u32 id, s16 type, const Vec3f& position) {
+    if (FullSyncRole(play) != FULLSYNC_REPLICA || !id || type != ACTOR_EN_DODONGO) return 0;
+    if (++fullSyncNextBombRequest == 0) ++fullSyncNextBombRequest;
     auto packet = MakeFullSyncPacket("FULLSYNC_ENEMY_BOMB");
     packet["actor"] = id;
     packet["actorType"] = type;
     packet["position"] = {position.x, position.y, position.z};
+    packet["request"] = fullSyncNextBombRequest;
     SendJsonToRemote(packet);
+    return fullSyncNextBombRequest;
 }
-bool Anchor::PopEnemyBomb(PlayState* play, u32 id, s16 type, Vec3f& position) {
+bool Anchor::PopEnemyBomb(PlayState* play, u32 id, s16 type, FullSyncEnemyBomb& bomb) {
     const auto key = FullSyncEnemyKey(id, type);
     if (FullSyncRole(play) != FULLSYNC_OWNER || !fullSyncEnemies.contains(key)) return false;
     auto& entry = fullSyncEnemies.at(key);
     if (entry.bombs.empty()) return false;
-    position = entry.bombs.front();
+    bomb = entry.bombs.front();
     entry.bombs.pop();
     return true;
 }
-extern "C" void FullSyncEnemy_SendBomb(PlayState* play, Actor* actor, const Vec3f* position) {
-    if (position && FullSyncEnemy_Role(play, actor) == FULLSYNC_REPLICA)
-        Anchor::Instance->SendEnemyBomb(play, FullSyncMapActor_Id(play, actor), actor->id, *position);
+bool Anchor::EnemyBombAccepted(const FullSyncEnemyState& state, u32 request) const {
+    return request && state.bombRequest == request && state.bombSender == ownClientId;
 }
-extern "C" int FullSyncEnemy_PopBomb(PlayState* play, Actor* actor, Vec3f* position) {
-    return position && FullSyncEnemy_Role(play, actor) == FULLSYNC_OWNER &&
-        Anchor::Instance->PopEnemyBomb(play, FullSyncMapActor_Id(play, actor), actor->id, *position);
+extern "C" u32 FullSyncEnemy_SendBomb(PlayState* play, Actor* actor, const Vec3f* position) {
+    if (position && FullSyncEnemy_Role(play, actor) == FULLSYNC_REPLICA)
+        return Anchor::Instance->SendEnemyBomb(play, FullSyncMapActor_Id(play, actor), actor->id, *position);
+    return 0;
+}
+extern "C" int FullSyncEnemy_PopBomb(PlayState* play, Actor* actor, FullSyncEnemyBomb* bomb) {
+    return bomb && FullSyncEnemy_Role(play, actor) == FULLSYNC_OWNER &&
+        Anchor::Instance->PopEnemyBomb(play, FullSyncMapActor_Id(play, actor), actor->id, *bomb);
+}
+extern "C" int FullSyncEnemy_BombAccepted(PlayState* play, Actor* actor, const FullSyncEnemyState* state, u32 request) {
+    return state && FullSyncEnemy_Role(play, actor) == FULLSYNC_REPLICA &&
+        Anchor::Instance->EnemyBombAccepted(*state, request);
 }
