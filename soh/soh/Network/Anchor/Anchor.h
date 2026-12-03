@@ -116,6 +116,7 @@ class Anchor : public Network {
     bool StageFullSyncCutsceneProgress(const nlohmann::json& payload);
     void HandlePacket_FullSyncCutscene(const nlohmann::json& payload);
     void ResetFullSyncCutscene();
+    void ResetFullSyncCutsceneView();
     uint32_t fullSyncPollFrames = 0;
     uint32_t fullSyncLeaseAge = 1000;
     uint32_t fullSyncGohmaAge = 1000;

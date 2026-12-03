@@ -58,6 +58,8 @@ void Anchor::RegisterHooks() {
     // #region Hooks that are required for basic Anchor functionality
 
     COND_HOOK(OnSceneSpawnActors, isConnected, [&]() {
+        // Scene changes discard only camera presentation, not earned rewards.
+        ResetFullSyncCutsceneView();
         ResetFullSync();
         SendPacket_UpdateClientState();
 

@@ -35,6 +35,8 @@ nlohmann::json Anchor::PrepClientState() {
         payload["isGameComplete"] = gSaveContext.ship.stats.gameComplete;
         payload["sceneNum"] = gPlayState->sceneNum;
         payload["curRoomNum"] = gPlayState->roomCtx.curRoom.num;
+        payload["sceneLayer"] = gSaveContext.sceneLayer;
+        payload["linkAge"] = gSaveContext.linkAge;
         payload["entranceIndex"] = gSaveContext.entranceIndex;
     } else {
         payload["seed"] = 0;

@@ -20,7 +20,7 @@ bool Transitioning(PlayState* play) {
 bool CanFollow(PlayState* play) {
     return !NativeCutscene(play) && !Transitioning(play) && !Player_InCsMode(play) &&
            play->pauseCtx.state == 0 && play->pauseCtx.debugState == 0 &&
-           play->gameOverCtx.state == GAMEOVER_INACTIVE && play->msgCtx.msgMode == 0;
+           play->gameOverCtx.state == GAMEOVER_INACTIVE && play->msgCtx.msgMode == MSGMODE_NONE;
 }
 bool ReadVec(const nlohmann::json& j, Vec3f& v, double limit) {
     if (!j.is_array() || j.size() != 3) return false;
@@ -49,25 +49,30 @@ bool Anchor::FullSyncCutsceneEnabled() {
     return isConnected && IsSaveLoaded() && roomState.syncItemsAndFlags &&
            CVarGetInteger(CVAR_REMOTE_ANCHOR("FullSyncAuthority"), 0);
 }
+void Anchor::ResetFullSyncCutsceneView() {
+    fullSyncCutsceneView = {};
+    fullSyncCutsceneSending = false;
+}
 void Anchor::ResetFullSyncCutscene() {
+    ResetFullSyncCutsceneView();
     fullSyncCutsceneProgress.clear();
     fullSyncCutsceneSnapshotPending = false;
     fullSyncCutsceneHolding = false;
     fullSyncCutsceneIdleFrames = 0;
     fullSyncCutsceneFile = -1;
     fullSyncCutsceneTeam.clear();
-    fullSyncCutsceneSending = false;
-    fullSyncCutsceneView = {};
     fullSyncCutsceneDismissed.clear();
 }
 bool Anchor::StageFullSyncCutsceneProgress(const nlohmann::json& payload) {
-    if (fullSyncCutsceneFlushing || !FullSyncCutsceneEnabled()) return false;
     const auto type = payload.at("type").get<std::string>();
     // Transient switches and local-only flags have already been filtered by
     // their sender. Do not delay live combat, movement, or camera traffic.
     if (type != GIVE_ITEM && type != SET_FLAG && type != UNSET_FLAG &&
         type != SET_CHECK_STATUS && type != UPDATE_DUNGEON_ITEMS &&
         type != GAME_COMPLETE && type != UPDATE_TEAM_STATE) return false;
+    // Non-progression packets can be sent from the network thread; don't
+    // inspect the live game or touch its staging queue for those packets.
+    if (fullSyncCutsceneFlushing || !FullSyncCutsceneEnabled()) return false;
     // Explicit team reset must never be mistaken for a save snapshot.
     if (type == UPDATE_TEAM_STATE &&
         (!payload.contains("state") || payload.at("state").empty())) return false;
@@ -209,7 +214,9 @@ void Anchor::HandlePacket_FullSyncCutscene(const nlohmann::json& payload) {
 bool Anchor::FullSyncCutsceneGetView(PlayState* play, Vec3f& eye, Vec3f& at, Vec3f& up, f32& fov) {
     if (!FullSyncCutsceneEnabled() || play != gPlayState || !CanFollow(play)) return false;
     const auto& view = fullSyncCutsceneView;
-    if (!view.sender || view.scene != play->sceneNum || view.room != play->roomCtx.curRoom.num ||
+    if (!view.sender || !clients.contains(view.sender) || !clients.at(view.sender).online ||
+        clients.at(view.sender).teamId != CVarGetString(CVAR_REMOTE_ANCHOR("TeamId"), "default") ||
+        view.scene != play->sceneNum || view.room != play->roomCtx.curRoom.num ||
         view.layer != gSaveContext.sceneLayer || view.age != gSaveContext.linkAge ||
         view.seed != PrepClientState().at("seed").get<u32>() ||
         std::chrono::steady_clock::now() - view.received >= std::chrono::seconds(2)) return false;
@@ -223,7 +230,7 @@ bool Anchor::FullSyncCutsceneBlockInput(PlayState* play, bool cancel) {
     if (cancel) {
         fullSyncCutsceneDismissed[fullSyncCutsceneView.sender] = fullSyncCutsceneView.serial;
         fullSyncCutsceneView = {};
-        return false;
+        return true; // Consume B on the dismissal frame rather than swinging a sword.
     }
     return true;
 }

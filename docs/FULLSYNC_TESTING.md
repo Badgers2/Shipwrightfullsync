@@ -65,3 +65,18 @@ Additional limitations: transient flags currently send live changes only, not a 
 Biri spawned by Bari are not synchronized yet. Wolfos uses shared target distance/yaw, but some advanced dodge decisions still inspect the authority player's local input. Exact hit source direction, visual effects, overlapping collisions and ownership transitions require in-game verification.
 
 Ceiling Skulltula (not Gold Skulltula), map-placed Stalchild (not Hyrule Field dynamic spawns), ordinary Stalfos types 0–3 (not paired/reviving types 4–5), and ordinary Dodongo now have experimental adapters. Remote bomb consumption requires a matching sender/request acknowledgment. Delayed acknowledgments, final death explosions, dynamic drops, and exact remote attack direction need gameplay testing. All players need the same snapshot format/build.
+
+## FullSync cutscenes (experimental)
+
+Only the initiating game executes native script commands. A teammate in the same scene, room, layer, age, seed and build can follow its live render camera; B dismisses the view and is consumed on that frame. A teammate elsewhere continues playing and receives ordinary Anchor item/flag/check/dungeon-item messages when the initiating cutscene chain finishes (12 idle gameplay frames outside transitions). No camera event enters the team replay queue. Health and ammo policies are unchanged.
+
+| Scenario | Expected result |
+|---|---|
+| Song, fairy upgrade, medallion or other hooked reward with teammate elsewhere | Other player continues controlling Link; reward/flag messages arrive after the scene chain settles |
+| Story scene transition during reward | Pending rewards survive scene load; camera following ends or resumes only within matching room |
+| No-reward cutscene | No invented item grants |
+| Same-room camera, B dismissal, native cutscene already active | Camera-only follow, local cutscene takes precedence, dismissal is not a sword attack |
+| Source disconnects, room changes, invalid camera | Camera times out within two seconds; no remote warping or script execution |
+| Recovery hearts or ice traps | Existing local-only health policy remains in effect |
+
+Limitations: remote camera following is not a full reproduction of scripted NPC motion, dialogue, audio or environmental commands. Local physics and enemy attacks remain active. Simultaneous independent native story triggers can still duplicate stackable rewards. Pending rewards are held in client memory and are not crash-safe or guaranteed on disconnect before completion. Offline replay after release uses the existing Anchor team state and queue limitations. No compilation or multiplayer validation has been performed.

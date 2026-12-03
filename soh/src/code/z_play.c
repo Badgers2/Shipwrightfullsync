@@ -1699,6 +1699,7 @@ void Play_Main(GameState* thisx) {
     int followView = FullSyncCutscene_GetView(play, &remoteEye, &remoteAt, &remoteUp, &remoteFov);
     Vec3f localEye = play->view.eye, localAt = play->view.lookAt, localUp = play->view.up;
     f32 localFov = play->view.fovy;
+    MtxF localViewProjection = play->viewProjectionMtxF;
     if (followView) {
         func_800AA358(&play->view, &remoteEye, &remoteAt, &remoteUp);
         play->view.fovy = remoteFov;
@@ -1707,8 +1708,9 @@ void Play_Main(GameState* thisx) {
     Play_Draw(play);
     FrameInterpolation_StopRecord();
     if (followView) {
-        func_800AA358(&play->view, &localEye, &localAt, &localUp);
+        func_800AA3F0(&play->view, &localEye, &localAt, &localUp);
         play->view.fovy = localFov;
+        play->viewProjectionMtxF = localViewProjection;
     }
 
     PLAY_LOG(4587);
