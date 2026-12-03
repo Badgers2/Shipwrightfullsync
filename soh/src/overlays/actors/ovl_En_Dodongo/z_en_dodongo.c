@@ -827,7 +827,8 @@ static void EnDodongo_FullSyncReplicaBomb(EnDodongo* this, PlayState* play, cons
     Actor* bomb = play->actorCtx.actorLists[ACTORCAT_EXPLOSIVE].head;
     if (this->fullSyncPendingBomb != NULL) {
         while (bomb != NULL && bomb != this->fullSyncPendingBomb) bomb = bomb->next;
-        if (bomb == NULL || bomb->update == NULL || bomb->parent != NULL || this->fullSyncBombWait-- <= 0) {
+        if (bomb == NULL || bomb->update == NULL || bomb->parent != NULL || bomb->params != 0 ||
+            (bomb->id != ACTOR_EN_BOM && bomb->id != ACTOR_EN_BOMBF) || this->fullSyncBombWait-- <= 0) {
             this->fullSyncPendingBomb = NULL;
         } else if (FullSyncEnemy_BombAccepted(play, &this->actor, state, this->fullSyncPendingRequest)) {
             Actor_Kill(bomb);

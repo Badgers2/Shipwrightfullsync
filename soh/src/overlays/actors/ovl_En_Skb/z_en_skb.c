@@ -581,7 +581,7 @@ void EnSkb_Update(Actor* thisx, PlayState* play) {
     }
     if (this->fullSyncWasReplica) {
         // Resume a death animation using local body-part storage.
-        if (this->actionFunc == func_80AFD880) {
+        if (this->actionFunc == func_80AFD880 && this->bodyBreak.val == BODYBREAK_STATUS_FINISHED) {
             BodyBreak_Alloc(&this->bodyBreak, 18, play);
             this->breakFlags |= 4;
         }

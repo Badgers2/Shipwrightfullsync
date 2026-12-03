@@ -900,7 +900,6 @@ void Anchor::PublishEnemy(PlayState* play, u32 id, s16 type, const FullSyncEnemy
         { "joints", s.joints },
         { "polygonFlags", s.polygonFlags },
         { "spheres", s.spheres },
-        { "cylinders", s.cylinders },
         { "custom", s.custom },
         { "position", s.position },
         { "focus", s.focus },
@@ -915,6 +914,8 @@ void Anchor::PublishEnemy(PlayState* play, u32 id, s16 type, const FullSyncEnemy
         { "playSpeed", s.playSpeed },
         { "customFloat", s.customFloat },
     };
+    if (type == ACTOR_EN_BILI || type == ACTOR_EN_WF || type == ACTOR_EN_ST || type == ACTOR_EN_TEST)
+        packet["state"]["cylinders"] = s.cylinders;
     if (type == ACTOR_EN_TEST) packet["state"]["upperJoints"] = s.upperJoints;
     if (type == ACTOR_EN_TEST || type == ACTOR_EN_DODONGO)
         packet["state"]["polygonVertices"] = s.polygonVertices;
@@ -1027,7 +1028,7 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
         (!ReadFullSyncNumber(state.at("bombSender"), s.bombSender, 0, 4294967295.0) ||
          !ReadFullSyncNumber(state.at("bombRequest"), s.bombRequest, 0, 4294967295.0))) return;
     if (!ReadFullSyncArray(state.at("spheres"), s.spheres, -32768, 32767)) return;
-    if ((type == ACTOR_EN_BILI || type == ACTOR_EN_WF || type == ACTOR_EN_ST) && !state.contains("cylinders")) return;
+    if ((type == ACTOR_EN_BILI || type == ACTOR_EN_WF || type == ACTOR_EN_ST || type == ACTOR_EN_TEST) && !state.contains("cylinders")) return;
     if (state.contains("cylinders") && !ReadFullSyncArray(state.at("cylinders"), s.cylinders, -32768, 32767)) return;
     if (!ReadFullSyncArray(state.at("custom"), s.custom, -32768, 32767)) return;
     if (!ReadFullSyncArray(state.at("position"), s.position, -100000, 100000)) return;
