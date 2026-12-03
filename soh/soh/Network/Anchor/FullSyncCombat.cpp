@@ -850,7 +850,7 @@ extern "C" int FullSyncKeese_PopContact(PlayState* play, Actor* actor) {
 
 static bool FullSyncEnemyType(s16 type) {
     return type == ACTOR_EN_TITE || type == ACTOR_EN_DEKUBABA || type == ACTOR_EN_CROW ||
-           type == ACTOR_EN_BILI || type == ACTOR_EN_WF || type == ACTOR_EN_ST;
+           type == ACTOR_EN_BILI || type == ACTOR_EN_WF || type == ACTOR_EN_ST || type == ACTOR_EN_SKB;
 }
 static uint64_t FullSyncEnemyKey(u32 id, s16 type) {
     return (static_cast<uint64_t>(static_cast<u16>(type)) << 32) | id;
@@ -1031,7 +1031,11 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
              s.custom[5] < 0 || s.custom[5] > 15)) ||
          (type == ACTOR_EN_ST && (s.phase > 9 || s.animation > 2 || s.limbCount != 30 || s.elementCount != 1 ||
              s.custom[15] < 0 || s.custom[15] > 1 || s.custom[16] < 0 || s.custom[16] > 255 ||
-             s.custom[17] < 0 || s.custom[17] > 255 || s.custom[18] < 0 || s.custom[18] > 255)))) return;
+             s.custom[17] < 0 || s.custom[17] > 255 || s.custom[18] < 0 || s.custom[18] > 255)) ||
+         (type == ACTOR_EN_SKB && (s.phase > 8 || s.animation > 4 || s.limbCount != 20 || s.elementCount != 2 ||
+             s.custom[0] < 0 || s.custom[0] > 6 || s.custom[1] < 0 || s.custom[1] > 1 ||
+             s.custom[2] < 0 || s.custom[2] > 15 || s.custom[3] < 0 || s.custom[3] > 15 ||
+             s.customFloat[0] < 0 || s.customFloat[0] > 1000)))) return;
     for (int slot = 0; slot < 6; ++slot) {
         const s16* cy = &s.cylinders[slot * 12];
         if (cy[0] < 0 || cy[0] > 7 || cy[1] < 0 || cy[1] > 15 || cy[2] < 0 || cy[2] > 13 ||
