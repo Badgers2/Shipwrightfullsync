@@ -850,7 +850,7 @@ extern "C" int FullSyncKeese_PopContact(PlayState* play, Actor* actor) {
 
 static bool FullSyncEnemyType(s16 type) {
     return type == ACTOR_EN_TITE || type == ACTOR_EN_DEKUBABA || type == ACTOR_EN_CROW ||
-           type == ACTOR_EN_BILI || type == ACTOR_EN_WF || type == ACTOR_EN_ST || type == ACTOR_EN_SKB;
+           type == ACTOR_EN_BILI || type == ACTOR_EN_WF || type == ACTOR_EN_ST || type == ACTOR_EN_SKB || type == ACTOR_EN_TEST || type == ACTOR_EN_DODONGO;
 }
 static uint64_t FullSyncEnemyKey(u32 id, s16 type) {
     return (static_cast<uint64_t>(static_cast<u16>(type)) << 32) | id;
@@ -897,6 +897,9 @@ void Anchor::PublishEnemy(PlayState* play, u32 id, s16 type, const FullSyncEnemy
         { "worldRot", s.worldRot },
         { "shapeRot", s.shapeRot },
         { "joints", s.joints },
+        { "upperJoints", s.upperJoints },
+        { "polygonFlags", s.polygonFlags },
+        { "polygonVertices", s.polygonVertices },
         { "spheres", s.spheres },
         { "cylinders", s.cylinders },
         { "custom", s.custom },
@@ -934,14 +937,14 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
         if (kind == "FULLSYNC_ENEMY_CONTACT") {
             const bool skullContact = type == ACTOR_EN_ST &&
                 ((entry.state.cylinders[36] | entry.state.cylinders[48] | entry.state.cylinders[60]) & 4);
-            if ((entry.state.at || skullContact) && payload.at("bounced").is_boolean())
+            if ((entry.state.at || skullContact || (entry.state.polygonFlags & 1)) && payload.at("bounced").is_boolean())
                 entry.contact = payload.at("bounced").get<bool>() ? 2 : 1;
             return;
         }
         if (entry.state.health == 0) return;
         FullSyncEnemyHit hit{};
         if (entry.hits.size() < 2 &&
-            ReadFullSyncNumber(payload.at("element"), hit.element, 0, 7) &&
+            ReadFullSyncNumber(payload.at("element"), hit.element, 0, 8) &&
             ReadFullSyncNumber(payload.at("flags"), hit.flags, 1, 4294967295.0)) {
             bool enabled = entry.state.ac && hit.element < entry.state.elementCount &&
                            (entry.state.bumpMask & (1u << hit.element));
@@ -959,6 +962,12 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
                 enabled = ((entry.state.cylinders[0] | entry.state.cylinders[12] |
                             entry.state.cylinders[24]) & 2) && (entry.state.cylinders[offset + 3] & 1);
             }
+            if (type == ACTOR_EN_TEST && hit.element <= 1) {
+                const int offset = hit.element * 12;
+                enabled = (entry.state.cylinders[offset] & 2) && (entry.state.cylinders[offset + 3] & 1);
+            }
+            if (type == ACTOR_EN_DODONGO && hit.element >= 6 && hit.element <= 8)
+                enabled = (entry.state.polygonFlags & 2) != 0;
             if (enabled) entry.hits.push(hit);
         }
         return;
@@ -971,7 +980,7 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
     if (!ReadFullSyncNumber(state.at("params"), s.params, -32768, 32767)) return;
     if (!ReadFullSyncNumber(state.at("animation"), s.animation, 0, 31)) return;
     if (!ReadFullSyncNumber(state.at("mode"), s.mode, 0, 5)) return;
-    if (!ReadFullSyncNumber(state.at("limbCount"), s.limbCount, 1, 32)) return;
+    if (!ReadFullSyncNumber(state.at("limbCount"), s.limbCount, 1, 64)) return;
     if (!ReadFullSyncNumber(state.at("elementCount"), s.elementCount, 1, 8)) return;
     if (!ReadFullSyncNumber(state.at("at"), s.at, 0, 1)) return;
     if (!ReadFullSyncNumber(state.at("ac"), s.ac, 0, 1)) return;
@@ -992,6 +1001,9 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
     if (!ReadFullSyncArray(state.at("worldRot"), s.worldRot, -32768, 32767)) return;
     if (!ReadFullSyncArray(state.at("shapeRot"), s.shapeRot, -32768, 32767)) return;
     if (!ReadFullSyncArray(state.at("joints"), s.joints, -32768, 32767)) return;
+    if (!ReadFullSyncArray(state.at("upperJoints"), s.upperJoints, -32768, 32767)) return;
+    if (!ReadFullSyncNumber(state.at("polygonFlags"), s.polygonFlags, 0, 3)) return;
+    if (!ReadFullSyncArray(state.at("polygonVertices"), s.polygonVertices, -100000, 100000)) return;
     if (!ReadFullSyncArray(state.at("spheres"), s.spheres, -32768, 32767)) return;
     if ((type == ACTOR_EN_BILI || type == ACTOR_EN_WF || type == ACTOR_EN_ST) && !state.contains("cylinders")) return;
     if (state.contains("cylinders") && !ReadFullSyncArray(state.at("cylinders"), s.cylinders, -32768, 32767)) return;
@@ -1035,7 +1047,14 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
          (type == ACTOR_EN_SKB && (s.phase > 8 || s.animation > 4 || s.limbCount != 20 || s.elementCount != 2 ||
              s.custom[0] < 0 || s.custom[0] > 6 || s.custom[1] < 0 || s.custom[1] > 1 ||
              s.custom[2] < 0 || s.custom[2] > 15 || s.custom[3] < 0 || s.custom[3] > 15 ||
-             s.customFloat[0] < 0 || s.customFloat[0] > 1000)))) return;
+             s.customFloat[0] < 0 || s.customFloat[0] > 1000)) ||
+         (type == ACTOR_EN_TEST && (s.phase > 25 || s.animation > 15 || s.limbCount != 61 || s.elementCount != 1 ||
+             s.params < 0 || s.params > 3 || s.custom[0] < 0 || s.custom[0] > 24 ||
+             s.custom[1] < 0 || s.custom[1] > 5 || s.custom[2] < -1 || s.custom[2] > 1 ||
+             s.custom[3] < 0 || s.custom[3] > 40 || s.custom[4] < 0 || s.custom[4] > 15)) ||
+         (type == ACTOR_EN_DODONGO && (s.phase > 8 || s.animation > 7 || s.limbCount != 31 || s.elementCount != 6 ||
+             s.custom[0] < 0 || s.custom[0] > 8 || s.custom[3] < 0 || s.custom[3] > 36 ||
+             s.custom[5] < 0 || s.custom[5] > 15)))) return;
     for (int slot = 0; slot < 6; ++slot) {
         const s16* cy = &s.cylinders[slot * 12];
         if (cy[0] < 0 || cy[0] > 7 || cy[1] < 0 || cy[1] > 15 || cy[2] < 0 || cy[2] > 13 ||
@@ -1061,7 +1080,7 @@ bool Anchor::ReadEnemy(PlayState* play, u32 id, s16 type, FullSyncEnemyState& st
 }
 
 void Anchor::SendEnemyHit(PlayState* play, u32 id, s16 type, int element, u32 flags) {
-    if (FullSyncRole(play) != FULLSYNC_REPLICA || !id || !flags || element < 0 || element >= 8) return;
+    if (FullSyncRole(play) != FULLSYNC_REPLICA || !id || !flags || element < 0 || element >= 9) return;
     auto packet = MakeFullSyncPacket("FULLSYNC_ENEMY_HIT");
     packet["actor"] = id;
     packet["actorType"] = type;
@@ -1099,6 +1118,7 @@ int Anchor::PopEnemyContact(PlayState* play, u32 id, s16 type) {
 extern "C" int FullSyncEnemy_Role(PlayState* play, Actor* actor) {
     return Anchor::Instance && actor && FullSyncEnemyType(actor->id) &&
            (actor->id != ACTOR_EN_BILI || actor->params == -1 || actor->params == 1) &&
+           (actor->id != ACTOR_EN_TEST || (actor->params >= 0 && actor->params <= 3)) &&
            FullSyncMapActor_Id(play, actor) &&
            !CVarGetInteger(CVAR_ENHANCEMENT("RandomizedEnemies"), 0)
         ? Anchor::Instance->FullSyncRole(play) : FULLSYNC_LOCAL;
@@ -1119,7 +1139,7 @@ extern "C" void FullSyncEnemy_UpdateTarget(PlayState* play, Actor* actor) {
 }
 
 static bool CaptureEnemyPose(PlayState* play, Actor* actor, SkelAnime* skel, Collider* base, FullSyncEnemyState* s) {
-    if (!s || !skel || !base || !skel->jointTable || skel->limbCount < 1 || skel->limbCount > 32) return false;
+    if (!s || !skel || !base || !skel->jointTable || skel->limbCount < 1 || skel->limbCount > 64) return false;
     s->health = actor->colChkInfo.health;
     s->params = actor->params;
     s->mode = skel->mode;
@@ -1203,7 +1223,7 @@ extern "C" int FullSyncEnemy_Read(PlayState* play, Actor* actor, FullSyncEnemySt
 
 static bool ApplyEnemyPose(Actor* actor, SkelAnime* skel, const FullSyncEnemyState* s, AnimationHeader* animation) {
     if (!s || !animation || !skel->jointTable || s->limbCount != skel->limbCount ||
-        (actor->id != ACTOR_EN_CROW && actor->id != ACTOR_EN_BILI && s->params != actor->params)) return false;
+        (actor->id != ACTOR_EN_CROW && actor->id != ACTOR_EN_BILI && actor->id != ACTOR_EN_TEST && s->params != actor->params)) return false;
     if (skel->animation != animation || skel->mode != s->mode ||
         skel->startFrame != s->startFrame || skel->endFrame != s->endFrame) {
         const float last = Animation_GetLastFrame(animation);
@@ -1217,6 +1237,10 @@ static bool ApplyEnemyPose(Actor* actor, SkelAnime* skel, const FullSyncEnemySta
     }
     if (actor->id == ACTOR_EN_CROW) {
         if (s->params < 0 || s->params > 1) return false;
+        actor->params = s->params;
+    }
+    if (actor->id == ACTOR_EN_TEST) {
+        if (s->params < 0 || s->params > 3) return false;
         actor->params = s->params;
     }
     actor->colChkInfo.health = s->health;
@@ -1506,4 +1530,100 @@ extern "C" int FullSyncEnemy_InjectCylinderArray(PlayState* play, Actor* actor, 
 extern "C" void FullSyncEnemy_SendContact(PlayState* play, Actor* actor, int bounced) {
     if (FullSyncEnemy_Role(play, actor) == FULLSYNC_REPLICA)
         Anchor::Instance->SendEnemyContact(play, FullSyncMapActor_Id(play, actor), actor->id, bounced != 0);
+}
+
+extern "C" void FullSyncEnemy_CapturePolygons(PlayState* play, ColliderQuad* attack, ColliderTris* armor,
+                                               FullSyncEnemyState* s) {
+    if (!s) return;
+    if (attack) {
+        for (int i = 0; i < play->colChkCtx.colATCount; ++i)
+            if (play->colChkCtx.colAT[i] == &attack->base) s->polygonFlags |= 1;
+        for (int v = 0; v < 4; ++v) {
+            s->polygonVertices[v*3] = attack->dim.quad[v].x;
+            s->polygonVertices[v*3+1] = attack->dim.quad[v].y;
+            s->polygonVertices[v*3+2] = attack->dim.quad[v].z;
+        }
+    }
+    if (armor && armor->elements && armor->count == 3) {
+        for (int i = 0; i < play->colChkCtx.colACCount; ++i)
+            if (play->colChkCtx.colAC[i] == &armor->base) s->polygonFlags |= 2;
+        for (int t = 0; t < 3; ++t) {
+            for (int v = 0; v < 3; ++v) {
+                const auto& vertex = armor->elements[t].dim.vtx[v];
+                const int k = 12 + t*9 + v*3;
+                s->polygonVertices[k] = vertex.x;
+                s->polygonVertices[k+1] = vertex.y;
+                s->polygonVertices[k+2] = vertex.z;
+            }
+        }
+    }
+}
+extern "C" void FullSyncEnemy_ApplyPolygons(PlayState* play, ColliderQuad* attack, ColliderTris* armor,
+                                             const FullSyncEnemyState* s) {
+    if (!s) return;
+    if (attack) {
+        Vec3f v[4];
+        for (int i = 0; i < 4; ++i) v[i] = Vec3f{s->polygonVertices[i*3], s->polygonVertices[i*3+1], s->polygonVertices[i*3+2]};
+        Collider_SetQuadVertices(attack, &v[0], &v[1], &v[2], &v[3]);
+        if (s->polygonFlags & 1) CollisionCheck_SetAT(play, &play->colChkCtx, &attack->base);
+    }
+    if (armor && armor->elements && armor->count == 3) {
+        for (int t = 0; t < 3; ++t) {
+            Vec3f v[3];
+            for (int i = 0; i < 3; ++i) {
+                const int k = 12 + t*9 + i*3;
+                v[i] = Vec3f{s->polygonVertices[k], s->polygonVertices[k+1], s->polygonVertices[k+2]};
+            }
+            Collider_SetTrisVertices(armor, t, &v[0], &v[1], &v[2]);
+        }
+        if (s->polygonFlags & 2) CollisionCheck_SetAC(play, &play->colChkCtx, &armor->base);
+    }
+}
+extern "C" void FullSyncEnemy_ForwardQuad(PlayState* play, Actor* actor, ColliderQuad* attack) {
+    if (!attack || FullSyncEnemy_Role(play, actor) != FULLSYNC_REPLICA) return;
+    if (attack->base.atFlags & (AT_HIT | AT_BOUNCED))
+        FullSyncEnemy_SendContact(play, actor, (attack->base.atFlags & AT_BOUNCED) != 0);
+    attack->base.atFlags &= ~(AT_HIT | AT_BOUNCED);
+}
+extern "C" void FullSyncEnemy_ForwardArmor(PlayState* play, Actor* actor, ColliderTris* armor) {
+    if (!armor || !armor->elements || FullSyncEnemy_Role(play, actor) != FULLSYNC_REPLICA) return;
+    if (armor->base.acFlags & (AC_HIT | AC_BOUNCED)) {
+        for (int i = 0; i < armor->count && i < 3; ++i) {
+            auto& info = armor->elements[i].info;
+            if ((info.bumperFlags & BUMP_HIT) && info.acHitInfo && info.acHitInfo->toucher.dmgFlags) {
+                Anchor::Instance->SendEnemyHit(play, FullSyncMapActor_Id(play, actor), actor->id, 6+i,
+                                               info.acHitInfo->toucher.dmgFlags);
+                break;
+            }
+        }
+    }
+    armor->base.acFlags &= ~(AC_HIT | AC_BOUNCED);
+    for (int i = 0; i < armor->count; ++i) {
+        armor->elements[i].info.bumperFlags &= ~BUMP_HIT;
+        armor->elements[i].info.acHitInfo = nullptr;
+        armor->elements[i].info.acHit = nullptr;
+    }
+}
+extern "C" int FullSyncEnemy_InjectArmored(PlayState* play, Actor* actor, ColliderJntSph* body, ColliderTris* armor,
+                                           ColliderInfo* synthetic) {
+    if (!synthetic || !body || !armor || !armor->elements || !body->elements ||
+        (body->base.acFlags & AC_HIT) || (armor->base.acFlags & (AC_HIT | AC_BOUNCED)) ||
+        FullSyncEnemy_Role(play, actor) != FULLSYNC_OWNER) return false;
+    FullSyncEnemyHit hit{};
+    if (!Anchor::Instance->PopEnemyHit(play, FullSyncMapActor_Id(play, actor), actor->id, hit)) return false;
+    if (hit.element >= 0 && hit.element < body->count)
+        return InjectEnemyNative(actor, &body->base, &body->elements[hit.element].info, hit.flags, synthetic);
+    const int i = hit.element - 6;
+    return i >= 0 && i < armor->count && InjectEnemyNative(actor, &armor->base, &armor->elements[i].info, hit.flags, synthetic);
+}
+extern "C" void FullSyncEnemy_ClearArmor(ColliderTris* armor, ColliderInfo* synthetic) {
+    if (!armor || !armor->elements) return;
+    for (int i = 0; i < armor->count; ++i) {
+        auto& info = armor->elements[i].info;
+        if (info.acHitInfo == synthetic) {
+            info.acHitInfo = nullptr;
+            info.bumperFlags &= ~BUMP_HIT;
+            armor->base.acFlags &= ~(AC_HIT | AC_BOUNCED);
+        }
+    }
 }

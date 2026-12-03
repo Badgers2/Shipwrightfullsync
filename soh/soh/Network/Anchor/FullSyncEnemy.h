@@ -34,7 +34,8 @@ typedef struct {
     u8 ocMask;
     s16 worldRot[3];
     s16 shapeRot[3];
-    s16 joints[96];
+    s16 joints[192];
+    s16 upperJoints[192]; // optional second animation layer
     s16 spheres[32];
     // Up to six native cylinders: registration, flags, effects and dimensions.
     s16 cylinders[72];
@@ -50,7 +51,9 @@ typedef struct {
     f32 endFrame;
     f32 frame;
     f32 playSpeed;
-    f32 customFloat[4];
+    f32 customFloat[12];
+    u8 polygonFlags; // bit 0 attack quad, bit 1 armor triangles registered
+    f32 polygonVertices[39]; // quad (4) followed by armor triangles (3x3)
 } FullSyncEnemyState;
 
 typedef struct {
@@ -85,6 +88,15 @@ int FullSyncEnemy_InjectMulti(PlayState* play, Actor* actor, ColliderJntSph* sph
 int FullSyncEnemy_InjectCylinderArray(PlayState* play, Actor* actor, ColliderCylinder* cylinders, int count,
                                       ColliderInfo* synthetic);
 void FullSyncEnemy_SendContact(PlayState* play, Actor* actor, int bounced);
+void FullSyncEnemy_CapturePolygons(PlayState* play, ColliderQuad* attack, ColliderTris* armor,
+                                   FullSyncEnemyState* state);
+void FullSyncEnemy_ApplyPolygons(PlayState* play, ColliderQuad* attack, ColliderTris* armor,
+                                 const FullSyncEnemyState* state);
+void FullSyncEnemy_ForwardQuad(PlayState* play, Actor* actor, ColliderQuad* attack);
+void FullSyncEnemy_ForwardArmor(PlayState* play, Actor* actor, ColliderTris* armor);
+int FullSyncEnemy_InjectArmored(PlayState* play, Actor* actor, ColliderJntSph* body, ColliderTris* armor,
+                                ColliderInfo* synthetic);
+void FullSyncEnemy_ClearArmor(ColliderTris* armor, ColliderInfo* synthetic);
 int FullSyncEnemy_PopContact(PlayState* play, Actor* actor);
 
 #ifdef __cplusplus
