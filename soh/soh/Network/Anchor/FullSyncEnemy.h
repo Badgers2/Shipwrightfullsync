@@ -99,6 +99,8 @@ void FullSyncEnemy_ForwardArmor(PlayState* play, Actor* actor, ColliderTris* arm
 int FullSyncEnemy_InjectArmored(PlayState* play, Actor* actor, ColliderJntSph* body, ColliderTris* armor,
                                 ColliderInfo* synthetic);
 void FullSyncEnemy_ClearArmor(ColliderTris* armor, ColliderInfo* synthetic);
+void FullSyncEnemy_SendBomb(PlayState* play, Actor* actor, const Vec3f* position);
+int FullSyncEnemy_PopBomb(PlayState* play, Actor* actor, Vec3f* position);
 int FullSyncEnemy_PopContact(PlayState* play, Actor* actor);
 
 #ifdef __cplusplus

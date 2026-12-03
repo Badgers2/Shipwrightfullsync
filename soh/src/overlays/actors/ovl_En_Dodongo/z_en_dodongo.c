@@ -1,4 +1,5 @@
 #include "z_en_dodongo.h"
+#include "soh/Network/Anchor/FullSyncEnemy.h"
 #include "overlays/actors/ovl_En_Bom/z_en_bom.h"
 #include "overlays/actors/ovl_En_Bombf/z_en_bombf.h"
 #include "objects/object_dodongo/object_dodongo.h"
@@ -763,13 +764,202 @@ void EnDodongo_UpdateQuad(EnDodongo* this, PlayState* play) {
                              &this->colliderAT.dim.quad[c], &this->colliderAT.dim.quad[d]);
 }
 
+
+static EnDodongoActionFunc sEnDodongoSyncActions[] = { EnDodongo_Idle, EnDodongo_Walk, EnDodongo_BreatheFire, EnDodongo_EndBreatheFire, EnDodongo_SwallowBomb, EnDodongo_Stunned, EnDodongo_SweepTail, EnDodongo_Death };
+static AnimationHeader* sEnDodongoSyncAnimations[] = { &gDodongoWaitAnim, &gDodongoWalkAnim, &gDodongoBreatheFireAnim, &gDodongoAfterBreatheFireAnim, &gDodongoDamageAnim, &gDodongoSweepTailLeftAnim, &gDodongoSweepTailRightAnim, &gDodongoDieAnim };
+
+static void EnDodongo_FullSyncPublish(EnDodongo* this, PlayState* play, int removed) {
+    FullSyncEnemyState state = { 0 };
+    if (!FullSyncEnemy_Capture(play, &this->actor, &this->skelAnime, &this->colliderBody, &state)) return;
+    state.phase = FULLSYNC_ENEMY_REMOVED;
+    if (!removed) {
+        state.phase = 0;
+        int found = false;
+        for (int i = 0; i < ARRAY_COUNT(sEnDodongoSyncActions); ++i)
+            if (this->actionFunc == sEnDodongoSyncActions[i]) state.phase = i + 1;
+        for (int i = 0; i < ARRAY_COUNT(sEnDodongoSyncAnimations); ++i) {
+            if (this->skelAnime.animation == sEnDodongoSyncAnimations[i]) {
+                state.animation = i;
+                found = true;
+                break;
+            }
+        }
+        if (!state.phase || !found) return;
+    } else {
+        state.health = 0;
+        state.at = state.ac = state.oc = 0;
+    }
+    FullSyncEnemy_CapturePolygons(play, &this->colliderAT, &this->colliderHard, &state);
+    if (removed) state.polygonFlags = 0;
+    state.custom[0] = this->actionState;
+    state.custom[1] = this->timer;
+    state.custom[2] = this->retreatTimer;
+    state.custom[3] = this->iceTimer;
+    state.custom[4] = this->tailSwipeSpeed;
+    state.custom[5] = this->damageEffect;
+    state.custom[6] = this->rightFootStep;
+    state.custom[7] = this->actor.colChkInfo.damageEffect;
+    state.custom[8] = this->bombSmokePrimColor.r;
+    state.custom[9] = this->bombSmokePrimColor.g;
+    state.custom[10] = this->bombSmokePrimColor.b;
+    state.custom[11] = this->bombSmokePrimColor.a;
+    state.custom[12] = this->bombSmokeEnvColor.r;
+    state.custom[13] = this->bombSmokeEnvColor.g;
+    state.custom[14] = this->bombSmokeEnvColor.b;
+    state.custom[15] = this->bombSmokeEnvColor.a;
+    state.customFloat[0] = this->bodyScale.x;
+    state.customFloat[1] = this->bodyScale.y;
+    state.customFloat[2] = this->bodyScale.z;
+    state.customFloat[3] = this->mouthPos.x;
+    state.customFloat[4] = this->mouthPos.y;
+    state.customFloat[5] = this->mouthPos.z;
+    state.customFloat[6] = this->headPos.x;
+    state.customFloat[7] = this->headPos.y;
+    state.customFloat[8] = this->headPos.z;
+    FullSyncEnemy_Publish(play, &this->actor, &state);
+}
+
+static void EnDodongo_FullSyncReplicaBomb(EnDodongo* this, PlayState* play, const FullSyncEnemyState* state) {
+    // Keep the local explosive live until an authority snapshot confirms
+    // swallowing. A rejected or expired request does not destroy ammunition.
+    Actor* bomb = play->actorCtx.actorLists[ACTORCAT_EXPLOSIVE].head;
+    if (this->fullSyncPendingBomb != NULL) {
+        while (bomb != NULL && bomb != this->fullSyncPendingBomb) bomb = bomb->next;
+        if (bomb == NULL || bomb->update == NULL || bomb->parent != NULL || this->fullSyncBombWait-- <= 0) {
+            this->fullSyncPendingBomb = NULL;
+        } else if (state->phase == 5) {
+            Actor_Kill(bomb);
+            this->fullSyncPendingBomb = NULL;
+        }
+        return;
+    }
+    if (state->custom[0] < DODONGO_IDLE || !state->health) return;
+    for (; bomb != NULL; bomb = bomb->next) {
+        if (bomb->update == NULL || bomb->params != 0 || bomb->parent != NULL ||
+            (bomb->id != ACTOR_EN_BOM && bomb->id != ACTOR_EN_BOMBF)) continue;
+        if (fabsf(bomb->world.pos.x - state->customFloat[3]) < 20.0f &&
+            fabsf(bomb->world.pos.y - state->customFloat[4]) < 10.0f &&
+            fabsf(bomb->world.pos.z - state->customFloat[5]) < 20.0f) {
+            this->fullSyncPendingBomb = bomb;
+            this->fullSyncBombWait = 20;
+            FullSyncEnemy_SendBomb(play, &this->actor, &bomb->world.pos);
+            break;
+        }
+    }
+}
+
+static void EnDodongo_FullSyncReplica(EnDodongo* this, PlayState* play) {
+    FullSyncEnemyState state;
+    if (this->colliderHard.base.acFlags & AC_BOUNCED) this->colliderBody.base.acFlags &= ~AC_HIT;
+    FullSyncEnemy_ForwardArmor(play, &this->actor, &this->colliderHard);
+    FullSyncEnemy_ForwardCollisions(play, &this->actor, &this->colliderBody);
+    FullSyncEnemy_ForwardQuad(play, &this->actor, &this->colliderAT);
+    if (!FullSyncEnemy_Read(play, &this->actor, &state)) return;
+    if (state.phase == FULLSYNC_ENEMY_REMOVED) {
+        Actor_Kill(&this->actor);
+        return;
+    }
+    if (state.phase < 1 || state.phase > ARRAY_COUNT(sEnDodongoSyncActions) ||
+        state.animation < 0 || state.animation >= ARRAY_COUNT(sEnDodongoSyncAnimations)) return;
+    if (!FullSyncEnemy_Apply(play, &this->actor, &this->skelAnime, &this->colliderBody, &state,
+                            sEnDodongoSyncAnimations[state.animation])) return;
+    EnDodongo_FullSyncReplicaBomb(this, play, &state);
+    this->actionFunc = sEnDodongoSyncActions[state.phase - 1];
+    this->actionState = state.custom[0];
+    this->timer = state.custom[1];
+    this->retreatTimer = state.custom[2];
+    this->iceTimer = state.custom[3];
+    this->tailSwipeSpeed = state.custom[4];
+    this->damageEffect = state.custom[5];
+    this->rightFootStep = state.custom[6];
+    this->actor.colChkInfo.damageEffect = state.custom[7];
+    this->bombSmokePrimColor.r = state.custom[8];
+    this->bombSmokePrimColor.g = state.custom[9];
+    this->bombSmokePrimColor.b = state.custom[10];
+    this->bombSmokePrimColor.a = state.custom[11];
+    this->bombSmokeEnvColor.r = state.custom[12];
+    this->bombSmokeEnvColor.g = state.custom[13];
+    this->bombSmokeEnvColor.b = state.custom[14];
+    this->bombSmokeEnvColor.a = state.custom[15];
+    this->bodyScale.x = state.customFloat[0];
+    this->bodyScale.y = state.customFloat[1];
+    this->bodyScale.z = state.customFloat[2];
+    this->mouthPos.x = state.customFloat[3];
+    this->mouthPos.y = state.customFloat[4];
+    this->mouthPos.z = state.customFloat[5];
+    this->headPos.x = state.customFloat[6];
+    this->headPos.y = state.customFloat[7];
+    this->headPos.z = state.customFloat[8];
+    for (int i = 1; i <= 2; ++i) {
+        if (state.touchMask & (1u << i)) {
+            this->sphElements[i].info.toucherFlags = AT_ON | AT_TYPE_ENEMY;
+            this->sphElements[i].info.toucher.dmgFlags = 0xFFCFFFFF;
+            this->sphElements[i].info.toucher.damage = 8;
+        } else {
+            this->sphElements[i].info.toucherFlags = TOUCH_NONE;
+            this->sphElements[i].info.toucher.dmgFlags = 0;
+            this->sphElements[i].info.toucher.damage = 0;
+        }
+    }
+    Actor_UpdateBgCheckInfo(play, &this->actor, 75.0f, 60.0f, 70.0f, 0x1D);
+    FullSyncEnemy_RegisterColliders(play, &this->colliderBody, &state);
+    FullSyncEnemy_ApplyPolygons(play, &this->colliderAT, &this->colliderHard, &state);
+    // Replicate the fire visual without advancing AI or creating another attack.
+    if (this->actionState == DODONGO_BREATHE_FIRE && state.frame >= 29.0f && state.frame <= 43.0f) {
+        Vec3f velocity = { 0.0f, 0.0f, 0.0f };
+        Vec3f accel = { 0.0f, 0.0f, 0.0f };
+        Vec3f pos = this->actor.world.pos;
+        s16 frame = state.frame - 29.0f;
+        pos.y += 35.0f;
+        EnDodongo_ShiftVecRadial(this->actor.world.rot.y, 30.0f, &pos);
+        EnDodongo_ShiftVecRadial(this->actor.world.rot.y, 2.5f, &accel);
+        EffectSsDFire_SpawnFixedScale(play, &pos, &velocity, &accel, 255 - (frame * 10), frame + 3);
+        Audio_PlayActorSound2(&this->actor, NA_SE_EN_DODO_J_FIRE - SFX_FLAG);
+    }
+}
+
+static int EnDodongo_FullSyncRemoteBomb(EnDodongo* this, PlayState* play) {
+    Vec3f position;
+    int accepted = false;
+    while (FullSyncEnemy_PopBomb(play, &this->actor, &position)) {
+        if (this->actionState >= DODONGO_IDLE && this->actor.colChkInfo.health &&
+            fabsf(position.x - this->mouthPos.x) < 45.0f &&
+            fabsf(position.y - this->mouthPos.y) < 35.0f &&
+            fabsf(position.z - this->mouthPos.z) < 45.0f) accepted = true;
+    }
+    return accepted;
+}
+
 void EnDodongo_Update(Actor* thisx, PlayState* play) {
     s32 pad;
     EnDodongo* this = (EnDodongo*)thisx;
+    int role = FullSyncEnemy_Role(play, thisx);
+    if (role == FULLSYNC_REPLICA) {
+        EnDodongo_FullSyncReplica(this, play);
+        return;
+    }
+    this->fullSyncPendingBomb = NULL;
+    ColliderInfo synthetic = { 0 };
+    int injected = false;
+    if (role == FULLSYNC_OWNER) {
+        FullSyncEnemy_UpdateTarget(play, thisx);
+        FullSyncEnemy_PopContact(play, thisx);
+        injected = FullSyncEnemy_InjectArmored(play, thisx, &this->colliderBody, &this->colliderHard, &synthetic);
+        // Native mouth and armor geometry is produced during limb drawing.
+        thisx->flags |= ACTOR_FLAG_DRAW_CULLING_DISABLED;
+    }
 
     EnDodongo_CollisionCheck(this, play);
+    if (injected) {
+        FullSyncEnemy_ClearInjectedHit(&this->colliderBody, &synthetic);
+        FullSyncEnemy_ClearArmor(&this->colliderHard, &synthetic);
+    }
     if (this->actor.colChkInfo.damageEffect != 0xE) {
         this->actionFunc(this, play);
+        if (role == FULLSYNC_OWNER && thisx->update == NULL) {
+            EnDodongo_FullSyncPublish(this, play, true);
+            return;
+        }
         Actor_MoveXZGravity(&this->actor);
         Actor_UpdateBgCheckInfo(play, &this->actor, 75.0f, 60.0f, 70.0f, 0x1D);
         if (this->actor.bgCheckFlags & BGCHECKFLAG_GROUND_TOUCH) {
@@ -783,7 +973,8 @@ void EnDodongo_Update(Actor* thisx, PlayState* play) {
     if (this->actionState > DODONGO_DEATH) {
         CollisionCheck_SetAC(play, &play->colChkCtx, &this->colliderBody.base);
     }
-    if ((this->actionState >= DODONGO_IDLE) && EnDodongo_AteBomb(this, play)) {
+    int remoteBomb = role == FULLSYNC_OWNER && EnDodongo_FullSyncRemoteBomb(this, play);
+    if ((this->actionState >= DODONGO_IDLE) && (EnDodongo_AteBomb(this, play) || remoteBomb)) {
         EnDodongo_SetupSwallowBomb(this);
     }
     if (this->actionState == DODONGO_BREATHE_FIRE) {
@@ -794,6 +985,8 @@ void EnDodongo_Update(Actor* thisx, PlayState* play) {
     this->actor.focus.pos.x = this->actor.world.pos.x + Math_SinS(this->actor.shape.rot.y) * -30.0f;
     this->actor.focus.pos.y = this->actor.world.pos.y + 20.0f;
     this->actor.focus.pos.z = this->actor.world.pos.z + Math_CosS(this->actor.shape.rot.y) * -30.0f;
+    if (role == FULLSYNC_OWNER && (play->gameplayFrames & 1) == 0)
+        EnDodongo_FullSyncPublish(this, play, false);
 }
 
 s32 EnDodongo_OverrideLimbDraw(PlayState* play, s32 limbIndex, Gfx** dList, Vec3f* pos, Vec3s* rot, void* thisx) {
@@ -944,7 +1137,9 @@ s32 EnDodongo_AteBomb(EnDodongo* this, PlayState* play) {
     f32 dz;
 
     while (actor != NULL) {
-        if ((actor->params != 0) || (actor->parent != NULL)) {
+        if ((actor->params != 0) || (actor->parent != NULL) ||
+            (FullSyncEnemy_Role(play, &this->actor) == FULLSYNC_OWNER &&
+             (actor->update == NULL || (actor->id != ACTOR_EN_BOM && actor->id != ACTOR_EN_BOMBF)))) {
             actor = actor->next;
             continue;
         }

@@ -141,7 +141,7 @@ void Anchor::ProcessIncomingPacketQueue() {
                      packetType == "FULLSYNC_KEESE_CONTACT")
                 HandlePacket_FullSyncKeese(payload, packetType);
             else if (packetType == "FULLSYNC_ENEMY_STATE" || packetType == "FULLSYNC_ENEMY_HIT" ||
-                     packetType == "FULLSYNC_ENEMY_CONTACT")
+                     packetType == "FULLSYNC_ENEMY_CONTACT" || packetType == "FULLSYNC_ENEMY_BOMB")
                 HandlePacket_FullSyncEnemy(payload, packetType);
             else if (packetType == "FULLSYNC_TEMP_FLAG")
                 HandlePacket_FullSyncTempFlag(payload);

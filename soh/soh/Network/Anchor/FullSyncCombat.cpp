@@ -865,6 +865,7 @@ void Anchor::PublishEnemy(PlayState* play, u32 id, s16 type, const FullSyncEnemy
         entry.age = 0;
         if (s.phase == FULLSYNC_ENEMY_REMOVED) {
             entry.hits = {};
+            entry.bombs = {};
             entry.contact = 0;
         }
     }
@@ -928,7 +929,7 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
     const auto sender = payload.at("clientId").get<uint64_t>();
     const auto key = FullSyncEnemyKey(id, type);
     if (!fullSyncEnemies.contains(key) && fullSyncEnemies.size() >= 512) return;
-    if (kind == "FULLSYNC_ENEMY_HIT" || kind == "FULLSYNC_ENEMY_CONTACT") {
+    if (kind == "FULLSYNC_ENEMY_HIT" || kind == "FULLSYNC_ENEMY_CONTACT" || kind == "FULLSYNC_ENEMY_BOMB") {
         if (FullSyncRole(gPlayState) != FULLSYNC_OWNER || sender == ownClientId) return;
         // Unknown or inactive actor slots cannot create hit queues.
         if (!fullSyncEnemies.contains(key)) return;
@@ -942,6 +943,13 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
             return;
         }
         if (entry.state.health == 0) return;
+        if (kind == "FULLSYNC_ENEMY_BOMB") {
+            f32 p[3]{};
+            if (type == ACTOR_EN_DODONGO && entry.state.custom[0] >= 4 && entry.bombs.size() < 2 &&
+                ReadFullSyncArray(payload.at("position"), p, -100000, 100000))
+                entry.bombs.push(Vec3f{p[0], p[1], p[2]});
+            return;
+        }
         FullSyncEnemyHit hit{};
         if (entry.hits.size() < 2 &&
             ReadFullSyncNumber(payload.at("element"), hit.element, 0, 8) &&
@@ -1056,7 +1064,9 @@ void Anchor::HandlePacket_FullSyncEnemy(const nlohmann::json& payload, const std
              s.customFloat[3] < 0 || s.customFloat[3] > 4)) ||
          (type == ACTOR_EN_DODONGO && (s.phase > 8 || s.animation > 7 || s.limbCount != 31 || s.elementCount != 6 ||
              s.custom[0] < 0 || s.custom[0] > 8 || s.custom[3] < 0 || s.custom[3] > 36 ||
-             s.custom[5] < 0 || s.custom[5] > 15)))) return;
+             s.custom[5] < 0 || s.custom[5] > 15 || s.custom[6] < 0 || s.custom[6] > 1 ||
+             s.custom[7] < 0 || s.custom[7] > 15 || s.customFloat[0] < 0 || s.customFloat[0] > 3 ||
+             s.customFloat[1] < 0 || s.customFloat[1] > 3 || s.customFloat[2] < 0 || s.customFloat[2] > 3)))) return;
     for (int slot = 0; slot < 6; ++slot) {
         const s16* cy = &s.cylinders[slot * 12];
         if (cy[0] < 0 || cy[0] > 7 || cy[1] < 0 || cy[1] > 15 || cy[2] < 0 || cy[2] > 13 ||
@@ -1641,4 +1651,30 @@ extern "C" int FullSyncEnemy_InjectCylinderPointers(PlayState* play, Actor* acto
         hit.element < 0 || hit.element >= count) return false;
     auto* cy = cylinders[hit.element];
     return InjectEnemyNative(actor, &cy->base, &cy->info, hit.flags, synthetic);
+}
+
+void Anchor::SendEnemyBomb(PlayState* play, u32 id, s16 type, const Vec3f& position) {
+    if (FullSyncRole(play) != FULLSYNC_REPLICA || !id || type != ACTOR_EN_DODONGO) return;
+    auto packet = MakeFullSyncPacket("FULLSYNC_ENEMY_BOMB");
+    packet["actor"] = id;
+    packet["actorType"] = type;
+    packet["position"] = {position.x, position.y, position.z};
+    SendJsonToRemote(packet);
+}
+bool Anchor::PopEnemyBomb(PlayState* play, u32 id, s16 type, Vec3f& position) {
+    const auto key = FullSyncEnemyKey(id, type);
+    if (FullSyncRole(play) != FULLSYNC_OWNER || !fullSyncEnemies.contains(key)) return false;
+    auto& entry = fullSyncEnemies.at(key);
+    if (entry.bombs.empty()) return false;
+    position = entry.bombs.front();
+    entry.bombs.pop();
+    return true;
+}
+extern "C" void FullSyncEnemy_SendBomb(PlayState* play, Actor* actor, const Vec3f* position) {
+    if (position && FullSyncEnemy_Role(play, actor) == FULLSYNC_REPLICA)
+        Anchor::Instance->SendEnemyBomb(play, FullSyncMapActor_Id(play, actor), actor->id, *position);
+}
+extern "C" int FullSyncEnemy_PopBomb(PlayState* play, Actor* actor, Vec3f* position) {
+    return position && FullSyncEnemy_Role(play, actor) == FULLSYNC_OWNER &&
+        Anchor::Instance->PopEnemyBomb(play, FullSyncMapActor_Id(play, actor), actor->id, *position);
 }
