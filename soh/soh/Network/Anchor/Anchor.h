@@ -8,6 +8,8 @@
 #include <spdlog/spdlog.h>
 #include <queue>
 #include <mutex>
+#include <vector>
+#include <chrono>
 
 extern "C" {
 #include "variables.h"
@@ -83,6 +85,37 @@ class Anchor : public Network {
     bool justLoadedSave = false;
     bool isHandlingUpdateTeamState = false;
     bool isProcessingIncomingPacket = false;
+    // Progression is staged for one game frame, then held across native
+    // cutscenes and their scene transitions. Only the origin runs the script.
+    std::vector<nlohmann::json> fullSyncCutsceneProgress;
+    bool fullSyncCutsceneSnapshotPending = false;
+    bool fullSyncCutsceneFlushing = false;
+    bool fullSyncCutsceneHolding = false;
+    int fullSyncCutsceneFile = -1;
+    u32 fullSyncCutsceneSeed = 0;
+    std::string fullSyncCutsceneTeam;
+    int fullSyncCutsceneIdleFrames = 0;
+    u32 fullSyncCutsceneSerial = 0;
+    bool fullSyncCutsceneSending = false;
+    int fullSyncCutsceneSendScene = -1;
+    int fullSyncCutsceneSendRoom = -1;
+    int fullSyncCutsceneSendLayer = -1;
+    int fullSyncCutsceneSendAge = -1;
+    u32 fullSyncCutsceneFrame = 0;
+    struct CutsceneView {
+        u32 sender = 0;
+        u32 serial = 0;
+        int scene = -1, room = -1, layer = -1, age = -1;
+        u32 seed = 0;
+        Vec3f eye{}, at{}, up{};
+        f32 fov = 60.0f;
+        std::chrono::steady_clock::time_point received{};
+    } fullSyncCutsceneView;
+    std::map<u32, u32> fullSyncCutsceneDismissed;
+    bool FullSyncCutsceneEnabled();
+    bool StageFullSyncCutsceneProgress(const nlohmann::json& payload);
+    void HandlePacket_FullSyncCutscene(const nlohmann::json& payload);
+    void ResetFullSyncCutscene();
     uint32_t fullSyncPollFrames = 0;
     uint32_t fullSyncLeaseAge = 1000;
     uint32_t fullSyncGohmaAge = 1000;
@@ -164,6 +197,9 @@ class Anchor : public Network {
     uint32_t ownClientId;
     uint64_t fullSyncSceneOwner = 0;
     uint64_t fullSyncSceneEpoch = 0;
+    void TickFullSyncCutscene(PlayState* play);
+    bool FullSyncCutsceneBlockInput(PlayState* play, bool cancel);
+    bool FullSyncCutsceneGetView(PlayState* play, Vec3f& eye, Vec3f& at, Vec3f& up, f32& fov);
     int FullSyncRole(PlayState* play);
     Actor* FullSyncTarget(PlayState* play, Actor* source);
     void PublishEnemy(PlayState* play, u32 id, s16 type, const FullSyncEnemyState& state);

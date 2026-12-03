@@ -5,6 +5,7 @@
 
 #include "soh/Enhancements/gameconsole.h"
 #include "soh/frame_interpolation.h"
+#include "soh/Network/Anchor/FullSyncCutscene.h"
 #include <overlays/actors/ovl_En_Niw/z_en_niw.h>
 #include <overlays/misc/ovl_kaleido_scope/z_kaleido_scope.h>
 #include "soh/Enhancements/enhancementTypes.h"
@@ -1679,14 +1680,36 @@ void Play_Main(GameState* thisx) {
     }
 
     if ((HREG(80) != 10) || (HREG(81) != 0)) {
+        // Only a same-room follower has their controller neutralized.
+        // B dismisses the view; no player state, health or actor flags change.
+        Input localInput = play->state.input[0];
+        int follow = FullSyncCutscene_BlockInput(play, CHECK_BTN_ALL(localInput.press.button, BTN_B));
+        if (follow) memset(&play->state.input[0], 0, sizeof(Input));
         Play_Update(play);
+        if (follow) play->state.input[0] = localInput;
     }
 
+    FullSyncCutscene_Tick(play);
     PLAY_LOG(4583);
 
+    // Override only the draw-time view. The gameplay camera, scene and
+    // cutscene context remain local and are never overwritten by packets.
+    Vec3f remoteEye, remoteAt, remoteUp;
+    f32 remoteFov;
+    int followView = FullSyncCutscene_GetView(play, &remoteEye, &remoteAt, &remoteUp, &remoteFov);
+    Vec3f localEye = play->view.eye, localAt = play->view.lookAt, localUp = play->view.up;
+    f32 localFov = play->view.fovy;
+    if (followView) {
+        func_800AA358(&play->view, &remoteEye, &remoteAt, &remoteUp);
+        play->view.fovy = remoteFov;
+    }
     FrameInterpolation_StartRecord();
     Play_Draw(play);
     FrameInterpolation_StopRecord();
+    if (followView) {
+        func_800AA358(&play->view, &localEye, &localAt, &localUp);
+        play->view.fovy = localFov;
+    }
 
     PLAY_LOG(4587);
 

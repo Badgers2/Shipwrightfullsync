@@ -24,6 +24,7 @@ void Anchor::Disable() {
     Network::Disable();
 
     ResetFullSync();
+    ResetFullSyncCutscene();
     clients.clear();
     RefreshClientActors();
 }
@@ -66,6 +67,7 @@ void Anchor::SendJsonToRemote(nlohmann::json payload) {
         return;
     }
 
+    if (StageFullSyncCutsceneProgress(payload)) return;
     payload["clientId"] = ownClientId;
     if (!payload.contains("quiet")) {
         SPDLOG_DEBUG("[Anchor] Queuing payload:\n{}", payload.dump());
@@ -145,6 +147,8 @@ void Anchor::ProcessIncomingPacketQueue() {
                 HandlePacket_FullSyncEnemy(payload, packetType);
             else if (packetType == "FULLSYNC_TEMP_FLAG")
                 HandlePacket_FullSyncTempFlag(payload);
+            else if (packetType == "FULLSYNC_CUTSCENE_CAMERA")
+                HandlePacket_FullSyncCutscene(payload);
             else if (packetType == ALL_CLIENT_STATE)
                 HandlePacket_AllClientState(payload);
             else if (packetType == DAMAGE_PLAYER)

@@ -68,6 +68,7 @@ void Anchor::RegisterHooks() {
 
     COND_HOOK(OnPresentFileSelect, isConnected, [&]() {
         ResetFullSync();
+        ResetFullSyncCutscene();
         SendPacket_UpdateClientState();
     });
 
